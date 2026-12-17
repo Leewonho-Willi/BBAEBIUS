@@ -1,0 +1,189 @@
+<!doctype html><html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>BBAEBIUS · 모래의 결투</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#181618;color:#fff5df;font:15px system-ui,sans-serif;overflow:hidden;user-select:none}
+canvas,#veil,.overlay{position:fixed;inset:0;width:100%;height:100%}
+#veil{background:linear-gradient(#100e0adb,transparent 22%,transparent 72%,#0f0b09c9),radial-gradient(ellipse,transparent 53%,#1d100738);pointer-events:none}
+header,footer,#target,#tip{position:fixed;display:flex;align-items:center;justify-content:center;text-shadow:0 2px 5px #21170b}
+header{top:5%;width:100%;gap:4vw}article{width:32vw}article:nth-child(3){text-align:right}
+b{font:700 1.35rem Georgia,serif;letter-spacing:.1em}i{color:#ffd892;font:normal bold 12px Georgia;letter-spacing:.18em}
+small{display:block;height:20px;margin-top:6px;color:#ffdfa4;font-weight:bold}
+.meter{height:12px;background:#251f1cbb;outline:1px solid #e6c08694;padding:2px;margin-top:9px;transform:skewX(-18deg)}
+.meter div{height:100%;background:linear-gradient(90deg,#a32722,#ff815d);transform-origin:left}
+article:nth-child(3) .meter div{transform-origin:right}
+.meter+.meter{height:6px;margin-top:4px;padding:1px}.meter+.meter div{background:#ffcf7a}.meter+.meter+.meter div{background:#98e5e8}
+footer{bottom:4%;width:100%;gap:1.7vw;font-size:clamp(10px,1.12vw,16px)}kbd{font:bold 12px system-ui;border:1px solid #e7d8b481;padding:3px 7px;margin-right:5px;border-radius:4px;background:#21170b85}
+#target,#tip{left:50%;transform:translateX(-50%);padding:8px 18px;background:#140f0ac2;border-bottom:2px solid #edbf78}
+#target{bottom:11%}#tip{top:20%;color:#ffd892}
+.overlay{background:linear-gradient(90deg,#100e0bca,#100e0b4a,#100e0bba);display:grid;place-content:center;text-align:center;text-shadow:0 2px 12px #190d05;cursor:default}
+h1{font:normal clamp(42px,6.8vw,104px) Georgia,serif;letter-spacing:.13em;margin:.13em 0}p{margin:12px 0 30px;line-height:1.8}
+button{background:#211810e6;color:#ffeac5;font:bold 16px system-ui;border:1px solid #dcb371;padding:14px 26px;cursor:pointer;margin:4px}
+button:hover{background:#d8aa6b;color:#211810}button span{display:block;font-size:13px;font-weight:normal;margin-top:7px}
+[hidden]{display:none!important}
+</style>
+<canvas></canvas><div id="veil"></div>
+<header><article><b>배민우</b></article><center><i>STAGE</i><br><b id="level"></b></center><article><b id="rival">도전자</b></article></header>
+<div id="tip" hidden></div><div id="target"></div>
+<footer><span><kbd>WASD</kbd>이동</span><span><kbd>좌 / 우클릭</kbd>베기 / 찌르기</span><span><kbd>Q</kbd>부위</span><span><kbd>Space</kbd>방어</span><span><kbd>Shift</kbd>회피</span><span><kbd>E</kbd>밀기</span><span><kbd>P</kbd>정지</span></footer>
+<div class="overlay" id="intro"><i>ROMA　 ◆　 ARENA　 I</i><h1>BBAEBIUS</h1><p>배민우의 콜로세움　·　일대일 생존전<br>공격 버튼을 길게 눌러 힘을 모으고, 상대의 준비 동작을 보고 막으세요.</p><div><button id="start">경기장 입장　 ↵</button></div></div>
+<div class="overlay" id="end" hidden></div>
+<script>
+const $=s=>document.querySelector(s),canvas=$('canvas'),gl=canvas.getContext('webgl2',{antialias:true,alpha:false});
+if(!gl)$('#intro').innerText='WebGL 2를 지원하는 PC 브라우저에서 열어주세요.';
+const mod=new WebAssembly.Module(Uint8Array.from(atob('__WASM__'),c=>c.charCodeAt(0)));
+const w=new WebAssembly.Instance(mod,{wasi_snapshot_preview1:{random_get(p,n){crypto.getRandomValues(new Uint8Array(w.memory.buffer,p,n));return 0}}}).exports;
+w._initialize();
+function pipeline(vs,fs){
+ const p=gl.createProgram();
+ for(const [kind,source] of [[gl.VERTEX_SHADER,vs],[gl.FRAGMENT_SHADER,fs]]){
+  let s=gl.createShader(kind);gl.shaderSource(s,'#version 300 es\nprecision highp float;\n'+source);gl.compileShader(s);
+  if(!gl.getShaderParameter(s,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(s));gl.attachShader(p,s)
+ }
+ gl.linkProgram(p);if(!gl.getProgramParameter(p,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(p));return p
+}
+const base=`
+layout(location=0) in vec3 pos;
+const vec3 L=vec3(-.48,-.36,.8);
+vec3 light(vec3 p){return vec3(dot(p,vec3(-.6,.8,0)),dot(p,vec3(.64,.48,.6)),-dot(p,L))/vec3(20,20,40);}
+`;
+const shadow=pipeline(base+'void main(){gl_Position=vec4(light(pos),1.);}','void main(){}');
+const main=pipeline(base+`
+layout(location=1) in vec3 normal;
+layout(location=2) in vec4 color;
+uniform vec3 eye,aim;
+uniform float ratio;
+out vec3 N,P,C,S;
+void main(){
+ vec3 f=normalize(aim-eye),r=normalize(cross(vec3(0,0,1),f)),u=cross(f,r),d=pos-eye;
+ float z=dot(d,f);gl_Position=vec4(dot(d,r)*2.05/ratio,dot(d,u)*2.05,z*1.002-.14,z);
+ N=normal;P=pos;C=color.bgr;S=light(pos)*.5+.5;
+}`,`
+in vec3 N,P,C,S;
+uniform vec3 eye;
+uniform sampler2D depth;
+uniform vec2 hero,foe;
+out vec4 result;
+float hash(vec2 p){vec3 q=fract(p.xyx*.1031);q+=dot(q,q.yzx+33.33);return fract((q.x+q.y)*q.z);}
+float noise(vec2 p){
+ vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);
+ return mix(mix(hash(i),hash(i+vec2(1,0)),f.x),mix(hash(i+vec2(0,1)),hash(i+1.),f.x),f.y);
+}
+void main(){
+ vec3 l=vec3(-.48,-.36,.8),n=normalize(N),v=normalize(eye-P);
+ if(dot(n,v)<0.)n=-n;
+ float lit=1.;
+ if(all(lessThan(abs(S.xy-.5),vec2(.5)))){
+  lit=0.;
+  for(int x=-1;x<=1;x++)for(int y=-1;y<=1;y++)
+   lit+=step(S.z-.00052,texture(depth,S.xy+vec2(x,y)/2048.).r)/9.;
+ }
+ vec2 uv=P.xy+P.z*vec2(.8,.94);
+ float grit=noise(uv*137.)-.5;
+ float grain=noise(uv*3.)+.42*noise(uv*27.)-.71;
+ vec3 albedo=C;
+ float metal=.0;
+ if(P.z<.002){
+  float t=length(P.xy);
+  albedo*=1.+grit*.24+grain*.19+.07*sin(t*25.+noise(uv*2.)*5.);
+  albedo*=1.-.38*exp(-4.*min(distance(P.xy,hero),distance(P.xy,foe)));
+  if(abs(t-9.82)<.045||abs(t-9.55)<.035)albedo*=vec3(.82,.61,.42);
+ }else if(length(P.xy)>13.)albedo*=1.+grain*.24+grit*.16;
+ else {metal=.53;albedo*=1.+grit*.1;}
+ vec3 color=albedo*(vec3(.51,.53,.59)+lit*max(dot(n,l),0.)*vec3(.7,.62,.5));
+ color+=vec3(1.,.92,.77)*metal*(pow(max(dot(normalize(v+l),n),0.),36.)*lit+pow(1.-abs(dot(v,n)),4.)*.48);
+ float fog=smoothstep(4.,44.,distance(P,eye));
+ result=vec4(mix(color,vec3(.98,.84,.69),.63*fog),1.);
+}`);
+function buffer(){
+ let vao=gl.createVertexArray(),buf=gl.createBuffer();gl.bindVertexArray(vao);gl.bindBuffer(gl.ARRAY_BUFFER,buf);
+ for(let i=0;i<3;i++){gl.enableVertexAttribArray(i);gl.vertexAttribPointer(i,i==2?4:3,i==2?gl.UNSIGNED_BYTE:gl.FLOAT,i==2,28,i*12)}
+ return function(ptr,count){gl.bindVertexArray(vao);gl.bindBuffer(gl.ARRAY_BUFFER,buf);
+ if(ptr)gl.bufferData(gl.ARRAY_BUFFER,new Uint8Array(w.memory.buffer,ptr,28*count),gl.DYNAMIC_DRAW);
+ gl.drawArrays(gl.TRIANGLES,0,count)}
+}
+let arena=buffer(),actors=buffer(),fixed=w.arena(),count=w.vertices(0);
+let tex=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,tex);
+gl.texImage2D(gl.TEXTURE_2D,0,gl.DEPTH_COMPONENT24,2048,2048,0,gl.DEPTH_COMPONENT,gl.UNSIGNED_INT,null);
+for(let p of [gl.TEXTURE_MIN_FILTER,gl.TEXTURE_MAG_FILTER])gl.texParameteri(gl.TEXTURE_2D,p,gl.NEAREST);
+let fb=gl.createFramebuffer();gl.bindFramebuffer(gl.FRAMEBUFFER,fb);gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.DEPTH_ATTACHMENT,gl.TEXTURE_2D,tex,0);gl.drawBuffers([gl.NONE]);gl.readBuffer(gl.NONE);
+gl.enable(gl.DEPTH_TEST);gl.clearColor(.57,.77,.88,1);
+function draw(ptr,s){
+ let height=Math.min(1080,innerHeight*devicePixelRatio),width=Math.round(innerWidth*height/innerHeight);
+ if(canvas.width!=width||canvas.height!=Math.round(height)){canvas.width=width;canvas.height=Math.round(height)}
+ let n=w.vertices(1);
+ gl.bindFramebuffer(gl.FRAMEBUFFER,fb);gl.viewport(0,0,2048,2048);gl.clear(gl.DEPTH_BUFFER_BIT);gl.useProgram(shadow);
+ arena(fixed,count);fixed=0;actors(ptr,n);
+ gl.bindFramebuffer(gl.FRAMEBUFFER,null);gl.viewport(0,0,width,height);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);gl.useProgram(main);
+ let loc=id=>gl.getUniformLocation(main,id);
+ gl.uniform1f(loc('ratio'),width/height);
+ gl.uniform3fv(loc('eye'),s.subarray(0,3));gl.uniform3fv(loc('aim'),s.subarray(3,6));
+ gl.uniform2fv(loc('hero'),s.subarray(18,20));gl.uniform2fv(loc('foe'),s.subarray(33,35));
+ arena(0,count);actors(0,n)
+}
+let audio,rumble;
+function sound(){
+ if(audio){audio.resume();return}
+ audio=new AudioContext();
+ let b=audio.createBuffer(1,audio.sampleRate*3,audio.sampleRate),data=b.getChannelData(0);
+ for(let i=0;i<data.length;i++)data[i]=Math.random()*2-1;
+ function noise(freq,q,vol,len){
+  let a=audio.createBufferSource(),filter=audio.createBiquadFilter(),gain=audio.createGain();
+  a.buffer=b;a.loop=true;filter.type='bandpass';filter.frequency.value=freq;filter.Q.value=q;
+  a.connect(filter).connect(gain).connect(audio.destination);gain.gain.value=vol;a.start(0,Math.random()*2);
+  if(len){gain.gain.exponentialRampToValueAtTime(.0001,audio.currentTime+len);a.stop(audio.currentTime+len)}
+  return gain.gain
+ }
+ rumble=noise(720,1.9,.06,0);
+ window.fx=(events,cheer)=>{
+  rumble.setTargetAtTime(.043+cheer*.11,audio.currentTime,.16);
+  if(events&1)noise(370,1,.17,.18);
+  if(events&2)for(let f of [1630,2700,3400])noise(f,90,.9,.64);
+  if(events&4){noise(128,.9,1.7,.38);noise(1700,2,.34,.16)}
+  if(events&8)noise(940,3,.52,3);
+  if(events&16)noise(560,1.2,.26,.39);
+  if(events&32)noise(1800,.8,.11,.25);
+ }
+}
+let keys=0,pulse=0,playing=false,last=0,phase=-1;
+const map={KeyW:1,KeyS:2,KeyA:4,KeyD:8,KeyJ:16,KeyK:32,Space:64,ShiftLeft:128,ShiftRight:128,KeyQ:256,Digit1:512,Digit2:1024,Digit3:2048,KeyR:4096,KeyE:8192};
+function pause(){playing=false;keys=pulse=0;$('#intro').hidden=false;$('#start').textContent='계속하기　 ↵';audio?.suspend()}
+function start(){sound();playing=true;$('#intro').hidden=true;last=performance.now();requestAnimationFrame(frame)}
+$('#start').onclick=start;
+window.onkeydown=e=>{
+ if(e.repeat)return;
+ if(!playing){if(e.code=='Enter')start();return}
+ if(e.code=='KeyP' && $('#end').hidden){pause();return}
+ if(map[e.code]){e.preventDefault();keys|=map[e.code];pulse|=map[e.code]}
+};
+window.onkeyup=e=>keys&=~map[e.code];
+canvas.onmousedown=e=>{if(playing){let b=e.button==0?16:e.button==2?32:0;keys|=b;pulse|=b}};
+window.onmouseup=e=>keys&=~(e.button==0?16:32);window.oncontextmenu=e=>e.preventDefault();
+window.onblur=()=>{if(playing && $('#end').hidden)pause()};
+const bars=[...document.querySelectorAll('article')];
+for(let a of bars)a.insertAdjacentHTML('beforeend','<div class="meter"><div></div></div>'.repeat(3)+'<small></small>');
+function hud(s){
+ $('#level').textContent=String(s[36]).padStart(2,'0');
+ $('#rival').textContent=['투사 마르쿠스','철퇴의 루키우스','백인대장 카시우스'][(s[36]-1)%3];
+ bars.forEach((a,j)=>{
+  let i=6+15*j;
+  a.querySelectorAll('.meter div').forEach((m,k)=>m.style.transform='scaleX('+(s[i+k]/(k?100:1))+')');
+  a.querySelector('small').textContent=['출혈','호흡 곤란','방패 팔 절단','균형 붕괴','둔화'].filter((t,k)=>s[i+5+k]>0).join('  ·  ')+(s[i+11]?'　방어':'')+(s[48+j*3]?'　다리 절단':'')+(s[49+j*3]?'　머리 절단':'')+(s[47+j*3]<99.9?'　체온 '+Math.ceil(s[47+j*3])+'%':'');
+ });
+ $('#target').textContent='Q　'+['가슴','방패 팔','다리','머리'][s[10]]+(s[9]?'　힘 '+Math.round(s[9]*100)+'%':'');
+ $('#tip').hidden=s[31]<=.38||s[37]!=0;
+ $('#tip').textContent=['베기','찌르기','휘두르기','강공격','밀기','넘어뜨리기'][s[43]]+' 준비';
+ const p=s[37]&&s[38]>.85?s[37]:0;
+ if(phase!=p){
+  phase=p;let el=$('#end');el.hidden=!p;
+  el.innerHTML=p==1?'<i>VICTORIA　 /　 STAGE '+s[36]+'</i><h1>승리</h1><p>다음 경기에 가져갈 장비를 하나 고르세요.</p><div>'+['검 연마|공격력 +19%p',s[45]>=6?'흉갑 보강|체력 +12':'흉갑|피해 감소 +10%p · 최대 58%','투구|최대 체력 +22'].map((t,i)=>'<button data-b="'+(512<<i)+'">'+(i+1)+'　'+t.split('|')[0]+'<span>'+t.split('|')[1]+'</span></button>').join('')+'</div>':'<i>STAGE '+s[36]+'</i><h1>패배</h1><button data-b="4096">R　다시 도전</button>';
+  el.querySelectorAll('button').forEach(b=>b.onclick=()=>{pulse|=Number(b.dataset.b)});
+ }
+}
+function frame(now){
+ if(!playing)return;
+ const ptr=w.tick(Math.max(.001,(now-last)/1000),keys|pulse);pulse=0;last=now;
+ const s=new Float32Array(w.memory.buffer,w.stats(),53);
+ draw(ptr,s);hud(s);window.fx(s[39],s[40]);requestAnimationFrame(frame)
+}
+let first=w.tick(0,0);const initial=new Float32Array(w.memory.buffer,w.stats(),53);draw(first,initial);hud(initial);
+</script></html>
