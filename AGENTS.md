@@ -1,8 +1,8 @@
-# BBAEBIUS
+# BBAEBIUS 공동 작업 지침
 
-Each Codex Cloud task has an isolated workspace. Work in the existing checkout.
-Do not create a Git worktree unless requested. Run `bash Scripts/setup.sh`
-from the repository root on initial setup. Keep each task on its own branch.
-Use pull requests for team changes and coordinate binary asset ownership before editing.
-Do not add private files, restricted third-party content or Unreal Engine binaries.
-Only report Unreal builds and Play In Editor checks that you actually ran.
+- 작업 전에 루트 README.md와 GAME_DESIGN.md를 읽고 관련 소스와 최신 변경을 확인한다. 다른 대화의 맥락이 공유된다고 가정하지 않는다.
+- UE 5.6, 배민우, 사실적인 콜로세움, 1대1 PvE, 부위별 부상, 승리 후 장비 선택을 기본 전제로 유지한다. 새 기능을 넣을 때 기존 전투와 진행을 보존한다.
+- Codex Cloud 작업마다 독립된 환경이 있다. 기존 체크아웃에서 작업하고 요청 없이 Git worktree를 만들지 않는다. 초기 설정은 저장소 루트에서 bash Scripts/setup.sh로 진행한다.
+- 팀 작업은 기능 단위 브랜치와 PR을 권장한다. 다른 사람의 변경을 덮어쓰지 않는다. 바이너리 에셋은 편집 전 담당자와 잠금을 확인한다. 공개 저장소이므로 개인 자료, 원본 부상 ZIP, 라이선스 제한 에셋과 엔진 바이너리를 올리지 않는다.
+- 게임 밸런스와 시각 효과를 분리한다. 게임과 미리보기의 전투 규칙을 따로 만들지 않는다. 실제 의료 통계를 게임 내 피해 공식으로 환산하지 않는다.
+- 변경 후 관련 테스트를 실행한다. 에디터가 없다면 UE 빌드·PIE는 미검증으로 기록한다. 커밋이나 PR에 변경점, 확인 방법, 남은 한계를 적는다. 사용자에게는 기본적으로 한국어로 답한다.

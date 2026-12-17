@@ -1,58 +1,29 @@
-# BBAEBIUS
+# BBAEBIUS | 배민우의 콜로세움
 
-5인 팀용 Unreal Engine 5.6 블루프린트 프로젝트. Windows 기준으로 안내합니다.
-현재 엔진 기본 맵으로 시작합니다. 게임 콘텐츠는 아직 없습니다.
+**모래가 날리는 원형 경기장에서 검투사 배민우로 살아남는 3인칭 1대1 액션 게임.** Unreal Engine 5.6으로 만드는 5인 팀 프로젝트다.
 
-> **공개 저장소입니다.** Git LFS 파일과 커밋 기록도 공개됩니다. 직접 제작했거나 원본 공개 재배포가 허용된 자료만 올리세요. Fab 구매품, 엔진 파일, 타인의 음원, 서명 키와 토큰을 커밋하지 마세요. 커밋 이메일은 GitHub 계정의 Settings → Emails에서 제공하는 비공개 주소를 쓸 수 있습니다.
+상대가 방패를 높이 들면 다리를 노린다. 방패를 든 팔을 잃으면 더는 막을 수 없다. 가슴을 깊게 찔렸다면 숨이 다하기 전에 승부를 끝내야 한다. 마지막 일격에 모래가 튀고 관중이 일어선다. 다음 문이 열리기 전, 민우는 더 강한 장비 하나를 고른다.
 
-## 처음 한 번
+**한 판의 흐름**　입장 → NPC 한 명과 결투 → 상대 사망 → 장비 3개 중 1개 선택 → 더 강한 상대와 결투. 민우가 쓰러지면 첫 경기부터 다시 시작한다.
 
-1. 저장소 소유자가 [협업자 설정](https://github.com/SKYRPG8957/BBAEBIUS/settings/access)에서 Add people로 친구 4명을 추가합니다. 각자 초대를 수락해야 푸시할 수 있습니다.
-2. 각 PC에 [Git for Windows](https://git-scm.com/download/win)를 Git LFS 옵션과 함께 설치합니다. Git Bash에서 다음 명령을 실행합니다. 이미 복제했다면 저장소 안에서 마지막 줄만 실행하세요.
+## 팀원이 처음 들어왔을 때
 
-   ```bash
-   git lfs install
-   git clone https://github.com/SKYRPG8957/BBAEBIUS.git
-   cd BBAEBIUS
-   bash Scripts/setup.sh
-   ```
+1. [게임 기획서](GAME_DESIGN.md)로 전투 규칙과 우리가 목표로 하는 화면을 확인한다.
+2. 각자 GitHub 초대를 수락하고 ChatGPT에서 GitHub를 연결한다. Codex Cloud에서 이 저장소의 최신 main을 선택해 새 작업을 연다. 기존 채팅이나 다른 사람의 미커밋 파일은 자동 공유되지 않는다.
+3. 아래 문장에서 대괄호 안만 바꿔 맡길 작업을 설명한다. [AGENTS.md](AGENTS.md)는 저장소를 읽는 코딩 에이전트의 공통 지침이다.
 
-   스크립트는 이 저장소의 LFS 훅을 설치하고 자동 병합이 필요한 pull을 차단합니다. 이어서 현재 버전의 LFS 파일을 받아 무결성을 검사합니다. 실패 시 에디터를 열기 전에 오류를 해결하세요. ZIP 다운로드는 피하세요.
+> README.md, GAME_DESIGN.md, AGENTS.md와 현재 코드를 먼저 확인해. 이번 작업은 [예시: 방패가 깨질 때 금속음과 짧은 반동 추가]야. 겹치는 파일과 검증 방법을 확인하고, 한 가지 기능만 구현해서 테스트한 뒤 변경점과 미검증 사항을 PR에 적어 줘.
 
-3. [Epic Games Launcher](https://store.epicgames.com/download) → Unreal Engine → 라이브러리에서 5.6 버전의 최신 패치를 설치합니다. 기본 블루프린트 작업에는 Visual Studio가 필요 없습니다. 엔진 버전은 팀이 함께 변경합니다.
-4. 각자 새 프로젝트를 만들지 말고 복제한 폴더의 **BBAEBIUS.uproject**를 엽니다. 기본 맵이 뜨면 Play를 눌러 오류가 없는지 확인합니다. 처음에는 셰이더 컴파일이 오래 걸릴 수 있습니다.
+## 역할을 나눌 때
 
-첫 맵 담당자 한 명만 File → Save Current Level As로 `/Game/BBAEBIUS/Maps/Main`에 저장하세요. Project Settings → Maps & Modes에서 Editor Startup Map과 Game Default Map을 Main으로 바꾸고 맵과 Config 변경을 같은 PR로 올립니다. 다른 팀원은 합쳐진 뒤에 받으세요.
+| 분야 | 예시 작업 |
+| --- | --- |
+| 전투 | 공격 판정, 가드, 회피, 적 AI |
+| 부상 | 상처 누적, 호흡, 출혈, 자세와 행동 제한 |
+| 캐릭터 | 배민우와 상대의 모델, 장비, 모션 |
+| 경기장 | 석조 아치, 관중, 모래, 조명과 음향 |
+| 진행과 UI | 장비 보상, 스테이지 난이도, HUD와 테스트 |
 
-## 매일 작업할 때
+한 명씩 고정할 필요는 없다. 같은 파일을 편집하기 전 이슈나 팀 채팅에서 담당자를 정한다. [Git과 에셋 관리](Docs/GIT.md) 참고.
 
-에디터를 닫고 Git Bash에서 시작합니다. 아래 작업 이름과 경로는 예시입니다.
-
-```bash
-git status --short
-# 변경 사항이 없을 때 진행
-git switch main
-git pull --ff-only
-git switch -c feature/player-jump
-```
-
-- 작업할 맵이나 블루프린트를 팀 채팅에 먼저 적으세요. 같은 파일은 한 사람씩 편집합니다. 기존 에셋은 가능하면 `git lfs lock "Content/BBAEBIUS/Maps/Main.umap"`으로 잠그고 `git lfs locks`로 확인합니다. 자동 잠금은 없습니다. 잠금에 실패하면 편집 전에 담당자와 조율하세요.
-- Content/BBAEBIUS 아래 Maps, Blueprints, Art, Audio, UI로 나눕니다. 개인 실험은 Content/Developers 아래에 두고 공유 에셋에서 참조하지 마세요.
-- 파일 이동과 이름 변경은 콘텐츠 브라우저에서 진행합니다. 저장하고 Play로 확인한 다음 에디터를 닫습니다.
-
-```bash
-git status --short
-git add -- Content/BBAEBIUS/Blueprints/BP_Player.uasset
-git diff --cached --stat
-git lfs status
-git commit -m "플레이어 점프 추가"
-git push -u origin HEAD
-```
-
-GitHub의 Compare & pull request에서 main으로 PR을 열고 동료 한 명이 확인한 뒤 합치는 것을 권장합니다. 합친 뒤 잠근 사람이 `git lfs unlock "Content/BBAEBIUS/Maps/Main.umap"`으로 해제합니다. 바이너리 충돌이 나면 두 브랜치를 보존하고 담당자와 기준 버전을 정해 에디터에서 변경을 다시 적용하세요. 강제 푸시는 피하세요.
-
-## 관리 비용과 문제 해결
-
-- LFS는 변경 버전마다 파일 전체가 저장됩니다. 대용량 원본을 자주 올리기 전 소유자 계정의 Billing and licensing에서 사용량과 예산을 확인하세요.
-- 에셋이 보이지 않으면 에디터를 닫고 `bash Scripts/setup.sh`를 다시 실행합니다. `git lfs ls-files`로 관리 파일을 볼 수 있습니다.
-- GitHub에서 권한 오류가 나면 초대 수락 여부와 Git Credential Manager에 로그인한 계정을 확인합니다.
+**현재 단계**　초기 프로젝트와 팀 기획을 공유했다. 아래 기획서의 목표 그래픽과 동작은 완성 여부를 뜻하지 않는다. 구현 현황은 최신 main의 코드와 검증 기록을 기준으로 한다.
