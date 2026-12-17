@@ -6,6 +6,8 @@
 
 **한 판의 흐름**　입장 → NPC 한 명과 결투 → 상대 사망 → 장비 3개 중 1개 선택 → 더 강한 상대와 결투. 민우가 쓰러지면 첫 경기부터 다시 시작한다.
 
+[사실적 그래픽과 부상별 물리·동작 기준](Docs/REALISM.md) · [코딩 에이전트 공통 지침](AGENTS.md) · [main 커밋 목록](https://github.com/SKYRPG8957/BBAEBIUS/commits/main/)
+
 ## 팀원이 처음 들어왔을 때
 
 1. [게임 기획서](GAME_DESIGN.md)로 전투 규칙과 우리가 목표로 하는 화면을 확인한다.
