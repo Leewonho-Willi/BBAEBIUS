@@ -27,6 +27,7 @@ int ReadButtons(APlayerController* PC)
     };
     Read(EKeys::W,Forward);Read(EKeys::A,Left);Read(EKeys::S,Back);Read(EKeys::D,Right);
     Read(EKeys::LeftMouseButton,Light);Read(EKeys::RightMouseButton,Heavy);
+    Read(EKeys::F,Focus);Read(EKeys::Left,TurnLeft);Read(EKeys::Right,TurnRight);
     Read(EKeys::J,Light);Read(EKeys::K,Heavy);Read(EKeys::Q,Aim);
     Read(EKeys::LeftShift,Dodge);Read(EKeys::SpaceBar,Guard);Read(EKeys::E,Shove);
     Read(EKeys::One,One);Read(EKeys::Two,Two);Read(EKeys::Three,Three);Read(EKeys::R,Restart);
@@ -160,6 +161,9 @@ void AArenaHUD::Tick(float DeltaSeconds)
     Super::Tick(DeltaSeconds);
     if(!Runtime || !PlayerOwner)return;
     auto& Game=Runtime->Duel;
+    float MouseX=0,MouseY=0;
+    PlayerOwner->GetInputMouseDelta(MouseX,MouseY);
+    Game.rotateView(MouseX*.003f,-MouseY*.003f);
     Game.tick(DeltaSeconds,ReadButtons(PlayerOwner));
     Sand::moving(Runtime->Characters,Game);
     Runtime->Upload(Geometry,1,Runtime->Characters);
@@ -207,8 +211,8 @@ void AArenaHUD::DrawHUD()
     if(G.phase==Sand::Fight){
         const TCHAR* Zones[]={TEXT("가슴"),TEXT("방패 팔"),TEXT("다리"),TEXT("머리")};
         DrawRect(Ink,0,H*.89f,W,H*.11f);
-        Label(FString::Printf(TEXT("Q  %s     |     힘  %.0f%%"),Zones[G.a.target],G.a.charging*100),.5f,.896f);
-        Label(TEXT("WASD 이동     좌/우 클릭 베기/찌르기     Space 방어     Shift 회피     E 밀기"),.5f,.94f);
+        Label(FString::Printf(TEXT("F  %s     |     Q  %s     |     힘  %.0f%%"),G.focused?TEXT("적 주시 중"):TEXT("자유 시점"),Zones[G.a.target],G.a.charging*100),.5f,.896f);
+        Label(TEXT("WASD 이동     마우스 시점     좌/우 클릭 베기/찌르기     Space 방어     Shift 회피     E 밀기"),.5f,.94f);
         if(G.b.swing>.38f)Label(TEXT("상대 공격 준비"),.5f,.185f,1.3f);
     }else if(G.wait>.85f){
         DrawRect(Ink,W*.13f,H*.37f,W*.74f,H*.26f);

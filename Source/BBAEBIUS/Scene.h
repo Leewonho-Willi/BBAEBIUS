@@ -298,11 +298,18 @@ inline void moving(Mesh& m,const Game& g){
 struct Camera {
     V eye,look;
     explicit Camera(const Game& g){
-        V side=g.a.face.right();
-        float d=(g.b.p-g.a.p).len();
-        float tilt=cap((5-d)*.35f);
-        eye=g.a.p-g.a.face*(3.55f-tilt*1.62f)+side*(1.38f+tilt*2.33f)+Up*(1.93f+g.shake*.19f*sinf(g.time*133));
-        look=mix(g.a.p,g.b.p,.41f)+Up*(1.25f+g.shake*.11f*sinf(g.time*97));
+        V forward=g.forward(),side=forward.right();
+        float pitch=.226f+g.elevation;
+        V pivot=g.a.p+Up*1.18f;
+        eye=pivot-forward*(3.85f*cosf(pitch))+Up*(3.85f*sinf(pitch))+side*1.14f;
+        look=pivot+forward*1.48f-Up*(1.48f*tanf(pitch));
+        if(g.focused){
+            float close=cap((4-(g.b.p-g.a.p).len())*.4f);
+            eye=pivot-forward*(3.7f-close*.76f)+side*(1.25f+close*1.51f)+Up*1.14f;
+            look=mix(g.a.p,g.b.p,.45f)+Up*1.1f;
+        }
+        eye.z+=g.shake*.19f*sinf(g.time*133);
+        look.z+=g.shake*.11f*sinf(g.time*97);
     }
 };
 }

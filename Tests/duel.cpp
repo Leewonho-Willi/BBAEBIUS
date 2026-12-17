@@ -59,11 +59,34 @@ int main(){
         g.tick(.02f,0);assert(g.phase==Defeat);
     }
     puts("injuries, collapse, reward and restart at 30/60/120 Hz OK");
+    {
+        Game camera;
+        camera.think=10;
+        camera.rotateView(Tau/4,.1f);
+        advance(camera,6,Forward);
+        assert(!camera.focused && near(camera.a.p.x,-1.65f) && camera.a.p.y>.33f);
+        advance(camera,6,Focus);
+        assert(camera.focused && dot(camera.forward(),(camera.b.p-camera.a.p).unit())>.999f);
+        advance(camera,1);advance(camera,1,Focus);
+        assert(!camera.focused);
+        camera.round();
+        assert(near(camera.yaw,0) && near(camera.elevation,0));
+        camera.a.p={0,0,0};camera.b.p={-1.1f,0,0};
+        camera.a.face=camera.b.face={1,0,0};
+        camera.a.start(Slash,1,false);
+        camera.strike(camera.a,camera.b,.32f);
+        assert(camera.b.hp==camera.b.maxHp);
+        camera.a.block=true;
+        camera.b.start(Slash,1,false);
+        camera.strike(camera.b,camera.a,.65f);
+        assert(camera.a.hp<camera.a.maxHp && camera.a.guard==100);
+    }
+    puts("free camera, movement, focus and rear attack checks OK");
     Game g;
     advance(g,1,Aim);advance(g,1,0);advance(g,1,Aim);
     assert(g.a.target==Leg);
     g.round();
-    for(int i=0;i<1500 && g.phase==Fight;i++)g.tick(1.f/60,Heavy|Forward);
+    for(int i=0;i<1500 && g.phase==Fight;i++)g.tick(1.f/60,Heavy|Forward|Focus);
     assert(g.phase==Reward);
     advance(g,64);advance(g,1,One);assert(g.level==2&&g.a.power>1);
     advance(g,3000);assert(g.phase==Defeat);

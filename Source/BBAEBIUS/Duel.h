@@ -16,6 +16,7 @@ struct V {
 };
 constexpr V Up={0,0,1};
 inline V cross(V a,V b){return {a.y*b.z-b.y*a.z,a.z*b.x-b.z*a.x,a.x*b.y-b.x*a.y};}
+inline float dot(V a,V b){return a.x*b.x+a.y*b.y+a.z*b.z;}
 inline V mix(V a,V b,float u){return a+(b-a)*u;}
 inline V dir(float t){return {cosf(t),sinf(t),0};}
 struct Dice {
@@ -26,7 +27,7 @@ enum Zone { Chest, Arm, Leg, Head };
 enum Move { Slash, Thrust, Swing, Smash, Bash, Trip, Net };
 enum Phase { Fight, Reward, Defeat };
 enum Button { Forward=1, Back=2, Left=4, Right=8, Light=16, Heavy=32, Guard=64,
-    Dodge=128, Aim=256, One=512, Two=1024, Three=2048, Restart=4096, Shove=8192 };
+    Dodge=128, Aim=256, One=512, Two=1024, Three=2048, Restart=4096, Shove=8192, Focus=16384, TurnLeft=32768, TurnRight=65536 };
 enum Sound { StepDust=1, Clash=2, Hit=4, Roar=8, Gasp=16, Whoosh=32 };
 struct Rule {int hp,guard;float duration;};
 constexpr Rule Rules[7][3]={
@@ -68,9 +69,9 @@ struct Fighter {
         swing=wind+.38f;cool=swing+(npc?.55f:.06f);
     }
     // Fictional, normalized gameplay depth. Not a medical model.
-    float receive(int action,int zone,float strength,float charge){
+    float receive(int action,int zone,float strength,float charge,bool frontal=true){
         if(dodge>.08f || hp<=0)return -1;
-        bool guarded=block && !broken;
+        bool guarded=frontal && block && !broken;
         auto rule=Rules[action][guarded?0:broken>0?2:1];
         if(guarded){
             guard=fmaxf(0,guard-rule.guard*strength*(1+charge*1.8f));
@@ -114,10 +115,25 @@ struct Game {
     Dice rng;
     int level=1,phase=Fight,prev=0,sounds=0,count=0,upgrades[3]={};
     float time=0,wait=0,think=0,cheer=0,shake=0,impact=0,orbit=1,frame=0;
+    float yaw=0,elevation=0;
+    bool focused=false;
+    V forward()const{return dir(yaw);}
+    // Mouse deltas are radians per input sample, not rates per simulation step.
+    void rotateView(float horizontal,float vertical){
+        if(phase!=Fight||focused)return;
+        yaw=fmodf(yaw+horizontal,Tau);
+        elevation=cap(elevation+vertical,-.19f,.61f);
+    }
+    void trackEnemy(){
+        V line=b.p-a.p;
+        yaw=atan2f(line.y,line.x);
+        elevation=0;
+    }
     Particle dust[360];
     Game(){round();}
     void round(){
         a=Fighter{}; b=Fighter{};
+        yaw=elevation=0;focused=false;
         a.p={-1.65f,0,0}; b.p={1.65f,0,0}; a.face={1,0,0};b.face={-1,0,0};
         a.power=1+.19f*upgrades[0];a.armor=cap(.1f*upgrades[1],0,.58f);
         a.maxHp=a.hp=100+upgrades[2]*22.f;
@@ -141,13 +157,17 @@ struct Game {
         f.swing=fmaxf(0,f.swing-dt);
         if(old>.38f && f.swing<=.38f){
             sounds|=Whoosh;
-            if((f.p-t.p).len()>f.reach())return;
-            float d=t.receive(f.move,f.target,f.power,f.force);
+            V line=t.p-f.p;
+            if(line.len()>f.reach())return;
+            V toward=line.unit();
+            if(dot(toward,f.face)<(f.move==Thrust?.74f:.39f))return;
+            bool frontal=dot(t.face,toward)<-.25f;
+            float d=t.receive(f.move,f.target,f.power,f.force,frontal);
             if(d<0)return;
             sounds|=d>0?Hit:Clash;
             if(t.lung>0)sounds|=Gasp;
             shake=.13f+d*.13f;cheer=.6f+d;impact=d;
-            V hit=t.p+t.face*.19f+Up*(f.target==Head?1.74f:f.target==Leg?.61f:1.28f);
+            V hit=t.p-toward*.19f+Up*(f.target==Head?1.74f:f.target==Leg?.61f:1.28f);
             if(f.target==Arm)hit=hit-t.face.right()*.3f;
             burst(hit,d>0?1:2,27);burst(t.p,0,18);
         }
@@ -195,15 +215,24 @@ struct Game {
         a.decay(dt);b.decay(dt);
         if(a.hp && b.hp){
             V line=b.p-a.p;
-            a.face=line.unit();b.face=a.face*(-1);
+            b.face=line.unit()*(-1);
             float dist=line.len();
-            V wish=(a.face*float(!!(keys&Forward)-!!(keys&Back))+
-                a.face.right()*float(!!(keys&Right)-!!(keys&Left))).unit();
+            if(tap&Focus)focused=!focused;
+            if(focused)trackEnemy();
+            else rotateView(dt*2.5f*(!!(keys&TurnRight)-!!(keys&TurnLeft)),0);
+            V view=forward();
+            V wish=(view*float(!!(keys&Forward)-!!(keys&Back))+
+                view.right()*float(!!(keys&Right)-!!(keys&Left))).unit();
+            if(focused)a.face=view;
+            else if(a.freeToAct()){
+                if(a.held || (keys&(Light|Heavy|Guard|Shove)))a.face=view;
+                else if(wish.len()>0)a.face=wish;
+            }
             if(tap&Aim)a.target=(a.target+1)%4;
             a.block=(keys&Guard)&&a.freeToAct()&&!a.severed&&!a.held;
             if(a.freeToAct()){
                 if((tap&Dodge)&& !a.locked && !a.legLost && a.breath>=14 && !a.root){
-                    a.dodge=.32f;a.dashDir=wish.len()?wish:b.face;a.breath-=14;
+                    a.dodge=.32f;a.dashDir=wish.len()?wish:view*(-1);a.breath-=14;
                     a.block=false;a.held=0;a.charging=0;
                 }else if(!a.block && !a.cool){
                     if((tap&Shove)&&!a.severed)a.start(Bash,0,false);
@@ -232,8 +261,12 @@ struct Game {
             }
             walk(a,wish*3.55f,dt);
             walk(b,b.face*(dist>1.72f?2.12f:dist<1.36f?-1.f:0)+b.face.right()*(orbit*.52f),dt);
-            float overlap=1.04f-(a.p-b.p).len();
-            if(overlap>0){a.p=a.p-a.face*(overlap*.5f);b.p=b.p+a.face*(overlap*.5f);}
+            V separation=b.p-a.p;
+            float overlap=1.04f-separation.len();
+            if(overlap>0){
+                V correction=separation.unit()*(overlap*.5f);
+                a.p=a.p-correction;b.p=b.p+correction;
+            }
             Fighter* pair[]={&a,&b};for(Fighter* f : pair){
                 if(f->p.len()>10)f->p=f->p.unit()*10;
                 if(f->bleed){
@@ -247,6 +280,7 @@ struct Game {
                 }
                 if(f->lung && int(time*2)!=int((time-dt)*2))sounds|=Gasp;
             }
+            if(focused)trackEnemy();
             strike(a,b,dt);
             if(b.hp)strike(b,a,dt);
         }
