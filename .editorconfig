@@ -1,0 +1,17 @@
+root = true
+
+[*]
+insert_final_newline = true
+trim_trailing_whitespace = true
+
+[*.{cpp,h,cs,inl}]
+indent_style = tab
+indent_size = 4
+tab_width = 4
+
+[*.{uproject,uplugin,json,yml}]
+indent_style = space
+indent_size = 2
+
+[*.md]
+trim_trailing_whitespace = false

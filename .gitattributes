@@ -1,0 +1,37 @@
+* text=auto
+*.sh text eol=lf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.uproject text eol=lf
+*.uplugin text eol=lf
+*.ini text eol=lf
+*.md text eol=lf
+*.cpp text eol=lf
+*.h text eol=lf
+*.cs text eol=lf
+
+# Binary assets are stored in LFS. Never text-merge their pointers.
+*.[uU][aA][sS][sS][eE][tT] filter=lfs diff=lfs -merge -text
+*.[uU][mM][aA][pP] filter=lfs diff=lfs -merge -text
+*.[uU][bB][uU][lL][kK] filter=lfs diff=lfs -merge -text
+*.[uU][eE][xX][pP] filter=lfs diff=lfs -merge -text
+*.[uU][pP][tT][nN][lL] filter=lfs diff=lfs -merge -text
+*.[fF][bB][xX] filter=lfs diff=lfs -merge -text
+*.[bB][lL][eE][nN][dD] filter=lfs diff=lfs -merge -text
+*.[pP][sS][dD] filter=lfs diff=lfs -merge -text
+*.[eE][xX][rR] filter=lfs diff=lfs -merge -text
+*.[tT][gG][aA] filter=lfs diff=lfs -merge -text
+*.[hH][dD][rR] filter=lfs diff=lfs -merge -text
+*.[pP][nN][gG] filter=lfs diff=lfs -merge -text
+*.[jJ][pP][gG] filter=lfs diff=lfs -merge -text
+*.[jJ][pP][eE][gG] filter=lfs diff=lfs -merge -text
+*.[tT][iI][fF] filter=lfs diff=lfs -merge -text
+*.[tT][iI][fF][fF] filter=lfs diff=lfs -merge -text
+*.[gG][lL][bB] filter=lfs diff=lfs -merge -text
+*.[aA][bB][cC] filter=lfs diff=lfs -merge -text
+*.[wW][aA][vV] filter=lfs diff=lfs -merge -text
+*.[oO][gG][gG] filter=lfs diff=lfs -merge -text
+*.[fF][lL][aA][cC] filter=lfs diff=lfs -merge -text
+*.[mM][pP]3 filter=lfs diff=lfs -merge -text
+*.[mM][pP]4 filter=lfs diff=lfs -merge -text
+*.[mM][oO][vV] filter=lfs diff=lfs -merge -text
