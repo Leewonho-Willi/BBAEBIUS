@@ -1,0 +1,30 @@
+{
+  "species": "Bear",
+  "joints": 27,
+  "triangles": 99998,
+  "actions": {
+    "Idle": {
+      "fps": 30,
+      "frames": 120,
+      "seconds": 4.0,
+      "stride_cm": 0.0,
+      "speed_cm_s": 0.0
+    },
+    "Attack": {
+      "fps": 30,
+      "frames": 48,
+      "seconds": 1.6,
+      "stride_cm": 0.0,
+      "speed_cm_s": 0.0,
+      "impact_frame": 25,
+      "hit_bone": "frontpaw_L"
+    },
+    "Walk": {
+      "fps": 30,
+      "frames": 40,
+      "seconds": 1.3333333333333333,
+      "stride_cm": 145.0,
+      "speed_cm_s": 108.75
+    }
+  }
+}

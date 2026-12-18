@@ -1,0 +1,30 @@
+{
+  "species": "Lion",
+  "joints": 33,
+  "triangles": 92000,
+  "actions": {
+    "Idle": {
+      "fps": 30,
+      "frames": 120,
+      "seconds": 4.0,
+      "stride_cm": 0.0,
+      "speed_cm_s": 0.0
+    },
+    "Attack": {
+      "fps": 30,
+      "frames": 39,
+      "seconds": 1.3,
+      "stride_cm": 0.0,
+      "speed_cm_s": 0.0,
+      "impact_frame": 21,
+      "hit_bone": "frontpaw_R"
+    },
+    "Walk": {
+      "fps": 30,
+      "frames": 36,
+      "seconds": 1.2,
+      "stride_cm": 155.0,
+      "speed_cm_s": 129.16666666666666
+    }
+  }
+}
