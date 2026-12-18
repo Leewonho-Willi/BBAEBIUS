@@ -43,7 +43,8 @@ struct Visit {
     }
     void walk(float dt,int keys,float dx,float dy){
         yaw=remainderf(yaw+dx+2.1f*dt*(!!(keys&TurnRight)-!!(keys&TurnLeft)),Tau);
-        pitch=cap(pitch+dy,-1.20f,.9f);
+        // ArenaMode supplies the duel's positive-down delta. Shop pitch is positive up.
+        pitch=cap(pitch-dy,-1.20f,.9f);
         V f=dir(yaw);
         V move=f*float(!!(keys&Forward)-!!(keys&Back))+f.right()*float(!!(keys&Right)-!!(keys&Left));
         V old=position;
