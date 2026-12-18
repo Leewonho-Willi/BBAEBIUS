@@ -1,5 +1,36 @@
 # GPT와 함께 하는 네 명의 노트북 개발
 
+## CP01 공동 플레이 점검
+
+**지금 기준은 [총괄 공지 #22](https://github.com/SKYRPG8957/BBAEBIUS/issues/22)의 CP01이다.** 팀원은 같은 Windows 실행본을 플레이한다. 통합 담당자는 [중간저장본](https://github.com/SKYRPG8957/BBAEBIUS/commit/babc04997493550ace84548a1baaa529d3e317c38b9f3c125ce25816182bee96)에 각 분야 작업을 적용했다. 빌드에 사용한 게임 코드와 그 이후의 배정·문서 변경을 구분한다. CP01 게임 코드 커밋은 `b6ba518bd1ffc77e0a339656e740bdf2a97cb4b3862276a777adbed1c21e06f6`다.
+
+### 실행하는 사람
+
+1. [팀 릴리스 목록](https://github.com/SKYRPG8957/BBAEBIUS/releases)에서 공지와 같은 이름의 Windows ZIP을 받는다. 공지된 SHA-256과 `Get-FileHash -Algorithm SHA256 -LiteralPath .\BBAEBIUS-CP01-Win64.zip`의 결과를 비교한다.
+2. 새 폴더에 ZIP 전체를 푼다. `Build.txt`에서 CP01을 확인하고 `BBAEBIUS.exe` 또는 `최고 화질.cmd`를 연다. UE 편집기는 필요 없다. 실행 파일과 데이터 폴더를 분리하지 않는다. 입력 지연이나 끊김을 보고할 때는 화질과 해상도를 함께 적는다.
+3. 정상 재생·건너뛰기, 대사 중 왕의 턱과 의복, 문 통과와 결투 조작, 쓰러진 장비, 무기고의 거래와 다음 결투를 직접 본다. 화면에 나타난 문제와 기대 동작을 [한 가지씩 제보한다](https://github.com/SKYRPG8957/BBAEBIUS/issues/new?title=%5BCP01%5D%20&body=CP01%0A%0A장면%20또는%20스테이지%0A%0A조작%20순서%0A%0A실제%20증상%0A%0A기대%20동작%0A). 총괄에게 말로 전달해도 된다. 공개 이슈에 원본 자료와 개인정보를 넣지 않는다.
+
+### 수정하는 사람
+
+- 새 작업은 **실제 제보 한 건을 한 명이** 맡는다. 담당 이슈에 기존 제보가 있는지 확인하고 총괄 배정을 확인한다. 이전 자동 배정은 멈춘다. 기존 CP4는 원래 전용 브랜치에서 보존·제출한다. 이미 시작한 수정과 미전송 작업을 폐기하지 않는다.
+- [#22](https://github.com/SKYRPG8957/BBAEBIUS/issues/22)에 게시된 정확한 커밋을 새 폴더에서 확인한다. 소스의 상위 버전이 바뀌었으면 최신 공지로 다시 확인한다.
+
+```sh
+git clone --single-branch --branch codex/arena-checkpoint-c923 https://github.com/SKYRPG8957/BBAEBIUS.git BBAEBIUS-CP01
+cd BBAEBIUS-CP01
+git rev-parse HEAD
+git diff --exit-code b6ba518bd1ff HEAD -- Source Content Config BBAEBIUS.uproject
+```
+
+- UE 개발 환경이 있는 PC는 기준 커밋에서 `python -B Scripts/JoinArena.py --revision 공지커밋 --build --smoke --play`를 사용한다. 공지커밋을 실제 SHA 앞 12자 이상으로 바꾼다. UE 5.9와 C++ 도구, Git LFS가 필요하다. 자료 검증만 하려면 설치 후 `--verify`를 사용한다. 원본과 빌드 출력은 로컬에 둔다.
+- `git switch -c codex/cp01-issue-번호`로 전용 브랜치를 만들고 이슈에 범위와 재현 절차를 기록한다. 기존 모듈과 고품질 자료를 먼저 확인한다. 담당한 코드, 회귀 테스트와 인수인계를 검토한다. 공통부가 겹치면 총괄과 분리한다. 다른 기능 브랜치를 받거나 main을 병합하지 않는다.
+- 같은 장면·조작·설정에서 수정 전과 후를 대조한다. `bash Scripts/test.sh`와 관련 언리얼 검사를 실행한다. 통과·실패·실행하지 않은 항목을 나눠 적는다. 본인 브랜치만 푸시하고 커밋과 재현 결과를 이슈에 제출한다. 통합 담당자가 확인하고 다음 공통 빌드를 배포한다.
+- `team/queue`와 `codex/checkpoint-queue-c923`는 기존 기록을 위한 표다. **CP01에서는 아래 예전 배정 절차를 실행하지 않는다.**
+
+## 이전 라운드 참고 자료
+
+아래 main 절차는 이전 예약 복구와 인계용이다. CP01에는 위의 전용 브랜치와 절차만 사용한다.
+
 ## 바로 시작하기
 
 로컬 프로젝트에 접근하는 Codex 채팅마다 아래 지시를 한 번 보낸다. 이미 일하던 채팅은 이어서 쓴다. 새 채팅에는 각각 독립된 빈 폴더를 준다. 각 노트북에서 최대 두 채팅을 쓰면 총 여덟 곳에서 동시에 작업할 수 있다.
