@@ -11,6 +11,13 @@ struct ArenaAudio {
     static constexpr int Rate=EntryMusic::Rate;
     EntryMusic score;
     float sceneGain=1,roarFloor=0;
+    // Keep time running when a channel is inaudible. Smooth at sample rate,
+    // including during pause, so slider changes don't click on resume.
+    float music=1,effects=1,musicLevel=1,fxLevel=1;
+    void channels(int scorePercent,int effectPercent){
+        music=cap(scorePercent*.01f);
+        effects=cap(effectPercent*.01f);
+    }
     bool liveMix=false;
     int exhaling=-1; // Negative for legacy callers without a listener snapshot.
     // The stereo mixer attenuates the bed by 12 dB only when its sample
@@ -199,12 +206,15 @@ struct ArenaAudio {
                 +.032f*steel[2].step(excite)+.039f*steel[3].step(excite);
             mix+=metal*.15f*white+thud*(low*.71f+.39f*advance(impactPhase,68+thud*95));
             mix+=(mid-deep)*(.22f*breath+.25f*sweep)*(liveMix?2.f:1.f)+feet*(.38f*low+.14f*mid);
-            mix+=themeGain*beat*(advance(drumPhase,47+beat*52)*.29f+.18f*deep);
-            mix+=themeGain*bell*(.17f*advance(melodyPhase,pitch)+.074f*sinf(2*melodyPhase)
+            fxLevel+=(effects-fxLevel)*.008f;
+            musicLevel+=(music-musicLevel)*.008f;
+            mix*=fxLevel;
+            mix+=musicLevel*themeGain*beat*(advance(drumPhase,47+beat*52)*.29f+.18f*deep);
+            mix+=musicLevel*themeGain*bell*(.17f*advance(melodyPhase,pitch)+.074f*sinf(2*melodyPhase)
                        +.046f*sinf(3*melodyPhase)+.023f*sinf(5*melodyPhase));
             if(!paused){
-                mix+=score.sample(mid-low,callFrame>=0);
-                mix+=brass(mid-low);
+                mix+=musicLevel*score.sample(mid-low,callFrame>=0);
+                mix+=fxLevel*brass(mid-low);
             }
             mix+=delay[cursor]*((.19f+.19f*shelter)/32768);
             mix=mix/(1+.65f*fabsf(mix));
@@ -218,7 +228,7 @@ struct ArenaAudio {
             if(venue&&returns){
                 // De-correlated seat paths sum below a mono source. Bounded
                 // send gain still follows the same pause, mute and shelter.
-                float source=stands*volume*(1-.78f*shelter)/sceneGain;
+                float source=fxLevel*stands*volume*(1-.78f*shelter)/sceneGain;
                 source=source/(1+fabsf(source));
                 returns[i]=paused?ArenaSoundField::Stereo{}:venue->propagate(source);
             }
