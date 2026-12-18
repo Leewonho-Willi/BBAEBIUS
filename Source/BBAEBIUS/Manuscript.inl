@@ -5,7 +5,7 @@ struct Stamp { int32 X,Y,W,H; };
 #include "Pigments.inl"
 
 // ArenaMode owns the single HUD pass and the existing cinematic and fight UI.
-static void DrawMenu(AArenaHUD& HUD,UCanvas* Canvas,UTexture2D* Pigments,UFont* BookCanvasFont,const FArenaRuntime& R)
+static void DrawMenu(AArenaHUD& HUD,UCanvas* Canvas,UTexture2D* Pigments,UFont* BookCanvasFont,FArenaRuntime& R)
 {
     const auto& G=R.Duel;
     const float W=Canvas->SizeX,H=Canvas->SizeY,S=FMath::Min(W/1440.f,H/810.f);
@@ -18,7 +18,7 @@ static void DrawMenu(AArenaHUD& HUD,UCanvas* Canvas,UTexture2D* Pigments,UFont* 
     auto RGB=[](int32 Hex,float Alpha=1.f){
         return C::FromSRGBColor(FColor((Hex>>16)&255,(Hex>>8)&255,Hex&255)).CopyWithNewOpacity(Alpha);
     };
-    const C Ink=RGB(0x321e14),Brown=RGB(0x573622),Rubric=RGB(0x882318),Azure=RGB(0x223d55);
+    const C Ink=RGB(0x321e14),Brown=RGB(0x573622),Rubric=RGB(0x882318);
     const C Ivory=RGB(0xffefd0),Gold=RGB(0xf7d38e),Soft=RGB(0xe0cfaf),Gilt=RGB(0xc08b39);
     const C Dark=RGB(0x110d0a,.85f);
     const bool Painted=Pigments&&Pigments->GetResource();
@@ -81,8 +81,7 @@ static void DrawMenu(AArenaHUD& HUD,UCanvas* Canvas,UTexture2D* Pigments,UFont* 
         Paint(Small?Art::Brief:Art::Charter,720-DX*.5f,405-DY*.5f,DX,DY);
     };
     const TCHAR* WeatherText=G.climate.forced<0?TEXT("자동"):G.climate.sky==2?TEXT("눈"):G.climate.sky==1?TEXT("소나기"):TEXT("맑음");
-    const TCHAR* SoundText=R.Muted?TEXT("소리 끔"):TEXT("소리 켬");
-    if(R.Title){
+    if(R.Title&&!R.Help&&!R.Confirm){
         // A gradual shadow keeps the running portrait in frame on every aspect ratio.
         Wash(false,178+Y0/S,.72f);
         const float FadeEnd=FMath::Min(W,X0+964*S);
@@ -133,51 +132,138 @@ static void DrawMenu(AArenaHUD& HUD,UCanvas* Canvas,UTexture2D* Pigments,UFont* 
         }
         if(G.veteran)Lit(TEXT("상급"),Mid,378,14,GoldLeaf);
         Lit(TEXT("종료"),Folio::Exit.x,Folio::Exit.y,16,R.Hover==Link::Exit?Gold:Smoke);
+#if ARENA_DLSS
+        if(R.Clock<3.f)Lit(TEXT("NVIDIA RTX™    ·    NVIDIA DLSS Super Resolution"),1382,760,12,
+            Smoke.CopyWithNewOpacity(FMath::Clamp((3.f-R.Clock)*1.5f,0.f,1.f)),500,1);
+#endif
         if(R.Story.stage==Stage::LeaveTitle)HUD.DrawRect(C(0,0,0,R.Story.darkness()),0,0,W,H);
     }
-    if(R.Confirm){
-        Sheet(true);
-        Paint(Art::Bloom,701,301,38,38);
-        Inscribe(R.Title?TEXT("게임을 종료할까요?"):TEXT("이번 도전을 끝내고 돌아갈까요?"),720,379,23,Ink,565);
-        Button(Folio::Yes,Link::Resume,TEXT("Enter   확인"));
-        Button(Folio::No,Link::Cancel,TEXT("Esc   취소"));
-        return;
-    }
-    if(R.Paused||R.Help){
-        Sheet();
-        Inscribe(R.Help?TEXT("결투 조작법"):TEXT("일시정지"),720,171,27,Rubric);
-        Paint(Art::Divider,500,199,440,22);
-        auto Row=[&](const TCHAR* Key,const TCHAR* Tip,float X,float Y){
-            Inscribe(Key,X,Y,14,Rubric,164,-1);
-            Inscribe(Tip,X+178,Y,14,Ink,204,-1);
+    if(R.Paused||R.Help||R.Confirm){
+        using View=FArenaPanel::View;
+        using Task=FArenaPanel::Task;
+        auto& Panel=R.Panel;
+        const auto Page=Panel.Current(R.Paused,R.Help,R.Confirm);
+        Panel.Begin(Page);
+        const C Brass=RGB(0xd5ad6d),Milk=RGB(0xfff3dc),Dim=RGB(0xc9bcaa);
+        // Hold the shot on the right. Fade in physical pixels so a wide or
+        // narrow viewport never exposes the end of the menu background.
+        const bool Full=Page==View::Guide;
+        HUD.DrawRect(RGB(0x090709,Full?.82f:.27f),0,0,W,H);
+        const float ShadedWidth=Page==View::Options?674.f:Page==View::Leaving?520.f:353.f;
+        const float Reach=FMath::Min(W,X0+(ShadedWidth+508.f)*S);
+        for(int I=0;I<152;++I){
+            const float L=floorf(Reach*I/152.f),End=floorf(Reach*(I+1)/152.f);
+            const float U=FMath::Clamp(((L-X0)/S-ShadedWidth+150.f)/658.f,0.f,1.f);
+            const float A=(Full?.36f:.94f)*(1.f-U*U*(3.f-2.f*U));
+            HUD.DrawRect(RGB(0x100e0d,A),L,0,End-L,H);
+        }
+        Wash(true,138+Y0/S,.55f);Wash(false,165+Y0/S,.71f);
+        auto Rule=[&](float X,float Y,float Width,float Alpha=.48f){
+            Rect(X,Y,Width,FMath::Max(.9f,1.f/S),Brass.CopyWithNewOpacity(Alpha));
         };
-        Rect(720,245,1.3f,207,Gilt);
-        Paint(Art::Pin,710,229,21,21);
-        Paint(Art::Pin,710,448,21,21);
-        Row(TEXT("W A S D"),TEXT("이동  ·  W 로 입장"),319,254);
-        Row(TEXT("마우스   /   V"),TEXT("시점 회전 / 전환"),319,300);
-        Row(TEXT("휠 클릭   /   Q"),TEXT("상대 보기 / 공격 부위"),319,346);
-        Row(TEXT("Shift   /   Ctrl"),TEXT("방향 회피 / 걷기"),319,392);
-        Row(TEXT("H   /   G"),TEXT("승하마 / 단체전 상대 변경"),319,438);
-        Row(TEXT("좌클릭  ·  J"),G.purse.mace?TEXT("휘두르기"):TEXT("베기"),760,254);
-        Row(TEXT("우클릭  ·  K"),G.purse.mace?TEXT("강타"):TEXT("찌르기"),760,300);
-        Row(TEXT("길게 누르기"),TEXT("힘 모으기"),760,346);
-        Row(TEXT("F   /   Space"),TEXT("방어 · 직전 받아치기"),760,392);
-        Row(TEXT("E"),TEXT("방패 밀기"),760,438);
-        Inscribe(TEXT("체력"),499,489,14,Rubric);
-        Paint(Art::Life,409,484,54,11);
-        Inscribe(TEXT("가드"),731,489,14,Brown);
-        Paint(Art::Guard,642,485,54,9);
-        Inscribe(TEXT("호흡"),966,489,14,Azure);
-        Paint(Art::Breath,876,485,54,9);
-        Inscribe(FString::Printf(TEXT("M   %s        ‹  감도 %d  ›        F5   %s        F6   날씨 %s"),SoundText,R.Sens,*R.Video.Label,WeatherText),720,539,14,Ink,759);
-        Inscribe(TEXT("휠  거리 조절    ·    Alt  둘러보기    ·    Tab  전투 정보    ·    F3  성능 정보    ·    P  일시정지"),720,572,12,Brown,776);
-        if(R.Help){
-            Button(Folio::Close,Link::Resume,TEXT("Enter   닫기"));
-            Lit(TEXT("War Horse   /   vinish.dev   ·   CC BY 4.0   ·   Adapted coat, mane and riding"),720,756,12,Soft);
+        auto Arrow=[&](float X,float Y,float D,C Col){
+            for(float K:{-1.f,1.f})
+                HUD.DrawLine(X0+(X-D*5.f)*S,Y0+(Y+K*6.f)*S,X0+(X+D*1.f)*S,Y0+Y*S,Col,1.4f*S);
+        };
+        auto ChoiceMark=[&](float X,float Y){
+            if(Painted)Paint(Art::Pin,X-10,Y-10,20,20);
+            else {Arrow(X-5,Y,-1,Gold);Arrow(X+5,Y,1,Gold);}
+        };
+        auto Head=[&](const FString& Small,const FString& Big,float X,float Y,float Width){
+            Rule(X,Y,32,.88f);
+            Lit(Small,X+48,Y,14,Brass,Width-48,-1);
+            Lit(Big,X-2,Y+61,38,Milk,Width,-1);
+            Rule(X,Y+114,Width);
+        };
+        auto Choice=[&](Task Id,const TCHAR* Label,float X,float Y,float Width,float Font=20.f){
+            const bool Focus=Panel.Add(Id,{X+Width*.5f,Y,Width,54.f});
+            if(Focus){
+                for(int I=0;I<96;++I){
+                    const float A=1.f-I/96.f;
+                    const float L=roundf(X0+(X+I*Width/96.f)*S);
+                    const float End=roundf(X0+(X+(I+1)*Width/96.f)*S);
+                    HUD.DrawRect(RGB(0x843624,.52f*A*A),L,Y0+(Y-24)*S,End-L,48*S);
+                }
+                Rect(X,Y-24,2,48,Brass);
+                ChoiceMark(X+27,Y);
+            }
+            Lit(Label,X+51,Y,Font,Focus?Gold:Dim,Width-56,-1);
+        };
+        if(Page==View::Root){
+            const FString Context=R.Arrival.active()?(R.Arrival.court()?TEXT("서 막    ·    왕과의 계약"):TEXT("서 막    ·    콜로세움")):
+                R.InArmory()?TEXT("대 장 간"):
+                G.series==Sand::Series::Story?FString::Printf(TEXT("스 토 리    ·    %d – %d"),G.card.stage,G.card.bout):
+                FString::Printf(TEXT("%s    ·    %d전"),G.series==Sand::Series::Infinite?TEXT("무 한"):TEXT("고 전"),G.level);
+            Head(Context,TEXT("일시 정지"),115,155,354);
+            Choice(Task::Resume,TEXT("계속하기"),115,332,350);
+            Choice(Task::Options,TEXT("환경 설정"),115,402,350);
+            Choice(Task::Guide,TEXT("조작법"),115,472,350);
+            Rule(115,530,304,.29f);
+            Choice(Task::Leave,TEXT("첫 화면으로"),115,586,350,18);
+            Lit(TEXT("Esc    계속하기"),116,722,13,Dim,290,-1);
+        }else if(Page==View::Options){
+            Head(TEXT("일 시 정 지"),TEXT("환경 설정"),110,88,548);
+            auto Option=[&](Task Id,const TCHAR* Label,const FString& Value,float Y){
+                const bool Hot=Panel.Add(Id,{384.f,Y,548.f,49.f},432.f);
+                if(Hot){
+                    Rect(110,Y-23,548,46,RGB(0x643523,.47f));
+                    Rect(110,Y-23,2,46,Brass);
+                }
+                Lit(Label,132,Y,16,Hot?Gold:Dim,194,-1);
+                const C Col=Hot?Gold:Milk;
+                Arrow(403,Y,-1,Hot?Gold:Brass);
+                Lit(Value,520,Y,16,Col,199);
+                Arrow(637,Y,1,Hot?Gold:Brass);
+            };
+            const int Cap=FArenaGraphics::Caps[R.Graphics.CapIndex];
+            const TCHAR* Methods[]={TEXT("TSR"),TEXT("DLAA"),TEXT("DLSS 품질"),TEXT("DLSS 균형"),TEXT("TSR 원본")};
+            const TCHAR* Method=Methods[R.Graphics.Requested];
+            Option(Task::Quality,TEXT("그래픽 품질"),FArenaGraphics::Name(R.Graphics.Preset),241);
+            Option(Task::Scale,TEXT("업스케일링"),Method,295);
+            Option(Task::Cap,TEXT("프레임 제한"),Cap?FString::Printf(TEXT("%d FPS"),Cap):FString(TEXT("제한 없음")),349);
+            Option(Task::Metrics,TEXT("성능 정보"),R.ShowDebug?TEXT("표시"):TEXT("숨김"),403);
+            Rule(110,440,548,.28f);
+            Option(Task::Audio,TEXT("게임 소리"),R.Muted?TEXT("끔"):TEXT("켬"),477);
+            Option(Task::Aim,TEXT("마우스 감도"),FString::Printf(TEXT("%d   /   6"),R.Sens),531);
+            Option(Task::Sky,TEXT("날씨"),WeatherText,585);
+            Rule(110,623,548);
+            Lit(FString::Printf(TEXT("%d × %d     ·     %s   %.1f%%"),R.Graphics.Size.X,R.Graphics.Size.Y,*R.Video.Label,R.Video.Percent),
+                113,655,14,Brass,545,-1);
+            Choice(Task::Return,TEXT("돌아가기"),110,721,232,16);
+            Lit(TEXT("Esc    뒤로"),658,721,13,Dim,214,1);
+        }else if(Page==View::Leaving){
+            Head(R.Title?TEXT("B B A E B I U S"):TEXT("일 시 정 지"),R.Title?TEXT("게임을 종료할까요?"):TEXT("첫 화면으로 돌아갈까요?"),116,203,538);
+            if(!R.Title)Lit(TEXT("이번 도전의 금화와 장비를 잃습니다."),116,362,17,Dim,535,-1);
+            Choice(Task::Return,TEXT("취소"),116,432,350);
+            Choice(Task::Accept,R.Title?TEXT("게임 종료"):TEXT("도전 종료"),116,503,350);
         }else{
-            Button(Folio::Resume,Link::Resume,TEXT("Enter   계속하기"));
-            Button(Folio::Home,Link::Home,TEXT("T   첫 화면"));
+            Head(TEXT("콜 로 세 움"),TEXT("조작법"),126,87,1170);
+            auto Row=[&](float X,int I,const TCHAR* Key,const TCHAR* Label){
+                const float Y=252+I*51;
+                Lit(Key,X,Y,15,Gold,192,-1);
+                Lit(Label,X+212,Y,16,Milk,305,-1);
+            };
+            const float A=128,B=753;
+            Row(A,0,TEXT("W A S D"),TEXT("이동"));
+            Row(A,1,TEXT("마우스  /  휠"),TEXT("시점 회전  /  거리 조절"));
+            Row(A,2,TEXT("V  /  Alt"),TEXT("시점 전환  /  둘러보기"));
+            Row(A,3,TEXT("휠 클릭  /  Q"),TEXT("상대 주시  /  공격 부위"));
+            Row(A,4,TEXT("Shift  /  Ctrl"),TEXT("회피  /  걷기"));
+            Row(A,5,TEXT("H  /  G"),TEXT("승하마  /  단체전 상대 전환"));
+            Row(A,6,TEXT("Tab"),TEXT("전투 정보"));
+            Row(B,0,TEXT("좌클릭  /  J"),G.purse.mace?TEXT("휘두르기"):TEXT("베기"));
+            Row(B,1,TEXT("우클릭  /  K"),G.purse.mace?TEXT("강타"):TEXT("찌르기"));
+            Row(B,2,TEXT("공격 길게 누르기"),TEXT("힘 모으기"));
+            Row(B,3,TEXT("F  /  Space"),TEXT("방어  ·  타격 직전 받아치기"));
+            Row(B,4,TEXT("E"),TEXT("방패 밀기  /  상점 상호작용"));
+            Row(B,5,TEXT("F3  /  F5"),TEXT("성능 정보  /  업스케일링"));
+            Row(B,6,TEXT("Esc  /  P"),TEXT("일시 정지"));
+            Rule(126,605,1170);
+            Choice(Task::Return,TEXT("돌아가기"),126,666,285,17);
+            Lit(TEXT("War Horse  /  vinish.dev  ·  CC BY 4.0  ·  Adapted coat, mane and riding"),1295,705,12,Dim,805,1);
+#if ARENA_DLSS
+            Lit(TEXT("NVIDIA RTX™    ·    NVIDIA DLSS Super Resolution"),1295,735,12,Dim,805,1);
+#endif
         }
         return;
     }
