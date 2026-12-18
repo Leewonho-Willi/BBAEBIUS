@@ -6,7 +6,7 @@
 // All component transforms are relative to a single root in centimetres.
 struct FArmoryScene {
     AActor* Room=nullptr;
-    UProceduralMeshComponent *Tray=nullptr,*Hands=nullptr,*Goods[3]={};
+    UProceduralMeshComponent *Tray=nullptr,*Hands=nullptr,*Goods[Sand::Armorer::Count]={};
     UPointLightComponent *Lamp[2]={};
     TArray<FVector> Points,Normals;
     TArray<FColor> SleeveShade;
@@ -30,7 +30,8 @@ struct FArmoryScene {
         ForumPiece(Root,M);
         Sand::Shop::bench(M);
         Tray=ForumPiece(Root,M);
-        for(int I=0;I<3;++I){
+        for(int I=0;I<Sand::Armorer::Count;++I){
+            if(!Sand::Armorer::item(I))continue;
             Sand::Shop::product(M,I);
             Goods[I]=ForumPiece(Tray,M);
         }
@@ -62,14 +63,20 @@ struct FArmoryScene {
         }
         const bool Visible=V.reach>.0001f;
         Tray->SetVisibility(Visible,false);
-        for(int I=0;I<3;++I)Goods[I]->SetVisibility(Visible&&I==V.display&&V.hasProduct(),false);
+        auto* Active=Sand::Armorer::item(V.display)?Goods[V.display]:nullptr;
+        for(auto* Item:Goods)if(Item)
+            Item->SetVisibility(Visible&&Item==Active&&V.hasProduct(),false);
         if(Visible){
             const float X=Sand::Shop::trayX(V.reach,V.push);
             Tray->SetRelativeLocation(FVector(100*X,0,0));
             // Clear the thumb pads vertically before the player draws the
             // purchase towards the lower edge of the frame.
             const float Draw=Sand::Shop::Visit::ease((V.lift-.28f)/.72f);
-            Goods[V.display]->SetRelativeLocation(FVector(-86*Draw,0,14*FMath::Sin(V.lift*3.141593f)-52*Sand::Shop::Visit::ease((Draw-.69f)/.31f)));
+            if(Active){
+                const float Drop=Sand::Shop::Visit::ease((Draw-.69f)/.31f);
+                const float Rise=14*FMath::Sin(V.lift*3.141593f);
+                Active->SetRelativeLocation(FVector(-86*Draw,0,Rise-52*Drop));
+            }
             Gloves.size=0;
             Sand::Shop::hands(Gloves,V.age,V.reach,V.push,0,Sand::Shop::HalfWidth);
             if(!Hands)Hands=ForumPiece(Room->GetRootComponent(),Gloves);
