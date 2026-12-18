@@ -15,12 +15,27 @@ struct FFieldCamera{
             float Aspect,FVector& Eye,FVector& Aim,float& Lens){
         const auto& A=G.a;
         GateOffset=FVector2D::ZeroVector;
-        if(First||G.phase!=Sand::Fight||G.entry.holding()||G.freeLook){
+        if(First||G.phase!=Sand::Fight||G.entry.holding()){
             Sight.reset();Motion.reset();return;
         }
         const FVector Ray=(Aim-Eye).GetSafeNormal();
         const FVector Right=(FVector::UpVector^Ray).GetSafeNormal();
         const FVector Up=Ray^Right;
+        const float Boom=Distance+(A.mounted?75.f:0.f);
+        // Converge on the player's own forward axis. A projection shift can
+        // disappear in the player camera cache, so compose the actual view ray.
+        // Never pull yaw toward a target or feed camera motion back into combat.
+        auto Compose=[&](){
+            const FVector Pivot=WorldPoint(A.p)+FVector::UpVector*(Height+13.);
+            const FVector ToPivot=Pivot-Eye;
+            const double Depth=FMath::Max(90.,ToPivot|Ray)+FMath::Clamp(.70*Boom,120.,230.);
+            const double Across=.87*(ToPivot|Right);
+            const double Lower=FMath::Min(74.,.30*Boom)*FMath::Clamp(1.-FMath::Square(Ray.Z/.42),0.,1.);
+            const double Vertical=(ToPivot|Up)-Lower;
+            const FVector Direction=(Depth*Ray+Across*Right+Vertical*Up).GetSafeNormal();
+            Aim=Eye+Direction*800.;
+        };
+        if(G.freeLook){Sight.reset();Motion.reset();Compose();return;}
         auto Point=[](FVector P){return Sand::V{float(P.X*.01),float(P.Y*.01),float(P.Z*.01)};};
         auto Room=[&](FVector P,FVector V,double Max){
             FHitResult Hit;
@@ -69,7 +84,6 @@ struct FFieldCamera{
         F.manual=Manual>0;
         // Stay on the chosen shoulder. Only a translation is allowed, and
         // its path is re-tested diagonally after the visibility search.
-        const float Boom=Distance+(A.mounted?75.f:0.f);
         const double MaxSide=FMath::Min(85.,Boom*.64-FMath::Min(84.f,Boom*.34f));
         F.leftRoom=Shoulder>0?0:float(Room(Eye,-Right,MaxSide)*.01);
         F.rightRoom=Shoulder<0?0:float(Room(Eye,Right,MaxSide)*.01);
@@ -86,17 +100,9 @@ struct FFieldCamera{
         if(Offset.SizeSquared()>.01){
             const FVector Towards=Offset.GetSafeNormal();
             Offset=Towards*Room(Eye,Towards,Offset.Size());
-            Eye+=Offset;Aim+=Offset;
-            // Recenter the fighters in screen space. This only cancels
-            // part of the added parallax, never the user's shoulder choice.
-            const double Scale=Boom*tanf(.5f*F.horizontalFov);
-            const FVector Delta=WorldPoint(Result.offset);
-            if(Scale>1.&&Delta.SizeSquared()>.01){
-                const double Actual=FMath::Clamp((Delta|Offset)/Delta.SizeSquared(),0.,1.);
-                GateOffset.X=FMath::Clamp(-.85*Actual*(Delta|Right)/Scale,-.32,.32);
-                GateOffset.Y=FMath::Clamp(-.83*Actual*(Delta|Up)*Aspect/Scale,-.26,.26);
-            }
+            Eye+=Offset;
         }
+        Compose();
         Bank=FX.roll;Lens+=FX.fovDelta;
     }
     void Controls(bool Toggle,int Wheel){
