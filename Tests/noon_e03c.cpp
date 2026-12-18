@@ -1,0 +1,48 @@
+#include "../Source/BBAEBIUS/ArmoryVisit.h"
+#include <cassert>
+#include <cwchar>
+#include <cstdio>
+#include <string>
+#include <vector>
+#define TEXT(s) L##s
+using TCHAR=wchar_t;
+struct FString:std::wstring {
+    FString(const wchar_t* s):std::wstring(s){}
+    template<class... Args>static FString Printf(std::wstring fmt,Args... args){
+        size_t pos=0;
+        while((pos=fmt.find(L"%s",pos))!=std::wstring::npos)fmt.replace(pos,2,L"%ls");
+        wchar_t buf[256]={};int n=swprintf(buf,256,fmt.c_str(),args...);
+        assert(n>=0&&n<256);return buf;
+    }
+};
+struct Hud {
+    struct {Sand::Shop::Visit Visit;bool InArmory(){return true;}} R;
+    Sand::Game G;
+    int W=1440,H=810,Paper=0,Gold=1,Ash=2;
+    int C(float,float,float,float){return 0;}
+    void DrawRect(int,float,float,float,float){}
+    std::wstring labels;
+    void Text(const FString& s,int,int,int,int){labels+=s+L"\n";}
+    void render(){
+        labels.clear();
+        #include "../Source/BBAEBIUS/ArmoryCaption.inl"
+    }
+    bool has(const wchar_t* s){return labels.find(s)!=std::wstring::npos;}
+};
+int main(){
+    Hud h;auto& v=h.R.Visit;auto& p=h.G.purse;
+    h.render();assert(v.catalog);
+    v.stage=Sand::Shop::Visit::Inspect;
+    for(int id:{0,1,2,4,5}){
+        v.display=id;h.render();
+        assert(h.has(L"Q")&&h.has(L"구매")&&h.has(std::to_wstring(p.price(id)).c_str()));
+        if(id==4)assert(h.has(L"방패"));
+        if(id==5)assert(h.has(L"창"));
+    }
+    v.denial=1;h.render();assert(h.has(L"135개"));
+    v.denial=0;p.levels[5]=1;h.render();assert(h.has(L"무료")&&h.has(L"강화"));
+    p.equip(5);h.render();assert(h.has(L"장착 중")&&!h.has(L"구매"));
+    p.levels[4]=4;v.display=4;h.render();assert(h.has(L"최대")&&!h.has(L"Shift"));
+    v.display=3;h.render();assert(!h.has(L"구매"));
+    puts("5 price labels, free and active states, denial, cap, pass OK");
+}
