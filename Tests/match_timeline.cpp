@@ -15,7 +15,7 @@ using Kind=MatchEventKind;
 using Why=MatchDifference;
 using Log=MatchTimeline<128>;
 
-static Log scenario(unsigned seed) {
+static Log scenario(unsigned seed,int hz=60) {
 	Game g;
 	g.rng.seed=seed;
 	g.a.p={}; g.b.p={1.5f,0,0};
@@ -35,8 +35,22 @@ static Log scenario(unsigned seed) {
 		g.strike(g.a,g.b,.02f);
 		if(g.sounds&Clash) log.record({t+.2,Kind::Defence,2,g.a.target,int(g.b.guard)});
 		if(g.sounds&Hit) log.record({t+.2,Kind::Contact,2,g.b.lastZone,int(g.b.hp)});
-		crowd.step(g,.02f,false);
-		if(crowd.cheer>0) log.record({t+.2,Kind::Audience,0,-1,int(crowd.cheer*100)});
+		// Hits are impulses. Sample an actual arrival in the struck sector
+		// during the 300 ms before the next move, not an instant cheer.
+		const int sector=Spectacle::sector(g.b.p);
+		bool arrived=false;
+		for(int frame=1;frame<=hz*3/10;++frame){
+			crowd.step(g,1.f/hz,false);
+			g.sounds=0;
+			const auto response=crowd.wave.at(sector,0);
+			if(!arrived&&response.arrival[CrowdWave::Cheer]>0){
+				const double delay=double(frame)/hz;
+				assert(delay>=.1-1e-6&&delay<=.1+1./hz+1e-6);
+				log.record({t+.2+delay,Kind::Audience,0,-1,
+					int(response.arrival[CrowdWave::Cheer]*100)});
+				arrived=true;
+			}
+		}
 	}
 	g.b.topple(.92f);
 	assert(g.b.trauma.falling());
@@ -48,6 +62,10 @@ int main() {
 	Log empty;
 	assert(empty.compare(Log{}).difference==Why::Equal && !empty.at(0));
 	auto a=scenario(3411), b=scenario(3411);
+	for(int hz:{30,60,120}){
+		const auto replay=scenario(3411,hz);
+		assert(a.compare(replay,1./30+1e-6).difference==Why::Equal);
+	}
 	assert(a.size()>9 && a.compare(b).difference==Why::Equal);
 	assert(a.compare(scenario(849)).difference==Why::Event);
 	unsigned kinds=0;
