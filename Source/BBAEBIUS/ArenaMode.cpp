@@ -9,6 +9,8 @@
 #include "ArenaMix.h"
 #include "Prologue.h"
 #include "FolioControls.h"
+#include "FrameHistory.h"
+#include "Misc/ConfigCacheIni.h"
 #include "ImageUtils.h"
 #include "Engine/Texture2D.h"
 #include "Fonts/CompositeFont.h"
@@ -89,8 +91,282 @@ int ReadButtons(APlayerController* PC)
 #include "RollingStones.inl"
 #include "ArenaTracks.inl"
 #include "MountedContact.h"
+// Session controls use the same resolver as F5. A requested mode is never
+// reported as active until the runtime has accepted it at this viewport size.
+struct FArenaGraphics {
+    enum { Fast, Balanced, High, Cinema };
+    static constexpr int Native=4;
+    int Preset=Balanced, CapIndex=2, Requested=2;
+    bool Persistent=false, Testing=false, NoNGX=false;
+    FIntPoint Size=FIntPoint::ZeroValue;
+    float LiveFPS=0;
+    double Since=0;
+    int Observed=0;
+    static constexpr const TCHAR* Section=TEXT("BBAEBIUS.Play");
+    static constexpr int Caps[]={60,100,120,144,0};
+    static const TCHAR* Name(int Id){
+        static const TCHAR* Names[]={TEXT("성능"),TEXT("균형"),TEXT("높음"),TEXT("시네마틱")};
+        return Names[FMath::Clamp(Id,0,3)];
+    }
+    static int Preferred(int Level){return Level==Fast?3:Level==Cinema?1:2;}
+    static void Number(const TCHAR* Name,float Value){
+        if(auto* V=IConsoleManager::Get().FindConsoleVariable(Name))V->Set(Value,ECVF_SetByCode);
+    }
+    static void Integer(const TCHAR* Name,int Value){
+        if(auto* V=IConsoleManager::Get().FindConsoleVariable(Name))V->Set(Value,ECVF_SetByCode);
+    }
+    static int Read(const TCHAR* Key,int Default,int Lo,int Hi){
+        int Value=Default;
+        if(GConfig)GConfig->GetInt(Section,Key,Value,GGameUserSettingsIni);
+        return FMath::Clamp(Value,Lo,Hi);
+    }
+    void Start(bool Test,int& Sens,bool& Mute){
+        const TCHAR* Cmd=FCommandLine::Get();
+        Testing=Test;
+        Persistent=!Test&&!FParse::Param(Cmd,TEXT("ArenaPortableCheck"))&&!GIsEditor;
+        if(Persistent){
+            const FString GPU=FPlatformMisc::GetPrimaryGPUBrand();
+            const int Suggested=GPU.Contains(TEXT("RTX 4060"))||GPU.Contains(TEXT("RTX 4050"))?Fast:Balanced;
+            Preset=Read(TEXT("Preset"),Suggested,Fast,Cinema);
+            Requested=Read(TEXT("Reconstruction"),Preferred(Preset),0,Native);
+            CapIndex=Read(TEXT("Limit"),2,0,4);
+            Sens=Read(TEXT("Sensitivity"),3,1,6);
+            Mute=Read(TEXT("Mute"),0,0,1)!=0;
+        }
+        NoNGX=FParse::Param(Cmd,TEXT("ArenaNoDLSS"));
+        if(FParse::Param(Cmd,TEXT("ArenaLaptop"))){Preset=Fast;Requested=3;Persistent=false;}
+        if(FParse::Param(Cmd,TEXT("ArenaMax"))){Preset=Cinema;Requested=1;Persistent=false;}
+        if(FParse::Param(Cmd,TEXT("ArenaFast"))){Preset=Fast;Requested=3;Persistent=false;}
+        if(FParse::Param(Cmd,TEXT("ArenaHigh"))){Preset=High;Requested=2;Persistent=false;}
+        if(FParse::Param(Cmd,TEXT("ArenaBalanced"))){Preset=Balanced;Requested=2;Persistent=false;}
+        if(FParse::Param(Cmd,TEXT("ArenaNative"))){Requested=Native;Persistent=false;}
+        if(FParse::Param(Cmd,TEXT("ArenaTSR"))||NoNGX){Requested=0;Persistent=false;}
+        if(FParse::Param(Cmd,TEXT("ArenaDLSSQuality"))){Requested=2;Persistent=false;}
+        if(FParse::Param(Cmd,TEXT("ArenaDLSSBalanced"))){Requested=3;Persistent=false;}
+        ApplyQuality();
+    }
+    void Save(int Sens,bool Mute)const{
+        if(!Persistent||!GConfig)return;
+        GConfig->SetInt(Section,TEXT("Preset"),Preset,GGameUserSettingsIni);
+        GConfig->SetInt(Section,TEXT("Reconstruction"),Requested,GGameUserSettingsIni);
+        GConfig->SetInt(Section,TEXT("Limit"),CapIndex,GGameUserSettingsIni);
+        GConfig->SetInt(Section,TEXT("Sensitivity"),Sens,GGameUserSettingsIni);
+        GConfig->SetInt(Section,TEXT("Mute"),int(Mute),GGameUserSettingsIni);
+        GConfig->Flush(false,GGameUserSettingsIni);
+    }
+    void Limit()const{
+        Number(TEXT("t.MaxFPS"),Testing?0.f:float(Caps[CapIndex]));
+    }
+    void ApplyQuality()const{
+        const bool Economy=Preset==Fast;
+        const bool Max=Preset==Cinema;
+        const int Level=Preset+1;
+        Scalability::FQualityLevels Q;
+        Q.SetFromSingleQualityLevel(Level);
+        // Keep arena architecture, spectators and full hero assets at a distance.
+        Q.ViewDistanceQuality=Max?4:3;
+        Q.TextureQuality=Max?4:3;
+        Q.ShadowQuality=Economy?1:Level;
+        Q.ResolutionQuality=100.f;
+        Scalability::SetQualityLevels(Q,true);
+        Integer(TEXT("r.Streaming.PoolSize"),Economy?2000:Preset==Balanced?2800:3600);
+        Integer(TEXT("r.Shadow.Virtual.NonNanite.IncludeInCoarsePages"),0);
+        const float Bias[]={1.25f,.55f,-.50f,-1.f};
+        Number(TEXT("r.Shadow.Virtual.ResolutionLodBiasDirectional"),Bias[Preset]);
+        Number(TEXT("r.Shadow.Virtual.ResolutionLodBiasDirectionalMoving"),Bias[Preset]);
+        Integer(TEXT("r.VolumetricFog.GridPixelSize"),Economy?24:Preset==Balanced?16:8);
+        Integer(TEXT("r.VolumetricFog.GridSizeZ"),Economy?48:Preset==Balanced?64:128);
+        Integer(TEXT("r.SSR.Quality"),Economy?1:Preset==Balanced?2:4);
+        Limit();
+        UE_LOG(LogTemp,Display,TEXT("ARENA_QUALITY preset=%d textures=%d shadow=%d ceiling=%d"),
+            Preset,Q.TextureQuality,Q.ShadowQuality,Testing?0:Caps[CapIndex]);
+    }
+    bool Available(int Mode)const{
+        if(Mode==0||Mode==Native)return true;
+#if ARENA_DLSS
+        if(NoNGX||!UDLSSLibrary::IsDLSSSupported())return false;
+        const UDLSSMode Modes[]={UDLSSMode::Off,UDLSSMode::DLAA,UDLSSMode::Quality,UDLSSMode::Balanced};
+        return Mode>=1&&Mode<=3&&UDLSSLibrary::IsDLSSModeSupported(Modes[Mode]);
+#else
+        return false;
+#endif
+    }
+    void Select(int Step){
+        for(int I=0;I<=Native;++I){
+            Requested=(Requested+Step+Native+1)%(Native+1);
+            if(Available(Requested))return;
+        }
+        Requested=0;
+    }
+    void Apply(FResolution& Video,int W,int H){
+        if(W<16||H<16)return;
+        Size={W,H};
+        if(!Available(Requested))Requested=0;
+        Video.Mode=Requested==Native?0:Requested;
+        Video.Apply(Size);
+        if(!Video.Active){
+            if(Requested!=Native)Requested=0;
+            constexpr float Scale[]={62.5f,72.f,85.f,100.f};
+            Video.Percent=Requested==Native?100.f:Scale[Preset];
+            Number(TEXT("r.ScreenPercentage"),Video.Percent);
+        }
+        if(auto* V=IConsoleManager::Get().FindConsoleVariable(TEXT("r.ScreenPercentage")))
+            Video.Percent=V->GetFloat();
+        UE_LOG(LogTemp,Display,TEXT("ARENA_RESOLVED mode=%d dlss=%d label=%s scale=%.2f output=%dx%d"),
+            Requested,int(Video.Active),*Video.Label,Video.Percent,W,H);
+    }
+    void Count(bool Active){
+        if(!Active){Observed=0;Since=0;return;}
+        const double Now=FPlatformTime::Seconds();
+        if(!Since){Since=Now;return;}
+        ++Observed;
+        if(Now-Since>=.5){
+            LiveFPS=float(Observed/(Now-Since));Observed=0;Since=Now;
+        }
+    }
+};
+
+// A repeatable third-person fight. Only the simulation follows a fixed script.
+// The timer covers complete, consecutive engine frames including render waits.
+// No frame generation, screenshots, disk writes or assumed frame rate in the sample.
+struct FArenaMeter {
+    static constexpr int Warmup=180, Samples=720;
+    bool Run=FParse::Param(FCommandLine::Get(),TEXT("ArenaBenchmark"));
+    int Frame=0,Contacts=0,Restarts=0;
+    double Last=0,Total=0;
+    Sand::FrameHistory<Samples> History;
+    static constexpr auto Lane=Sand::FrameSource::Scripted;
+    void Reset(Sand::Game& Game){
+        Game.series=Sand::Series::Story;
+        Game.requestEntry=false;
+        Game.climate.random.seed=1926;
+        Game.climate.forced=Sand::Climate::Clear;
+        Game.restart();
+        Game.a.p={-4,0,0};Game.b.p={4,0,0};
+        Game.parked=Game.a.p;
+    }
+    int Input(Sand::Game& Game){
+        if(Game.phase!=Sand::Fight){
+            ++Restarts;
+            Reset(Game);
+        }
+        const float Gap=Game.distance();
+        const int Beat=Frame%160;
+        int Keys=Frame%75==1?Sand::Focus:0;
+        if(Gap>1.85f)Keys|=Sand::Forward;
+        else if(Beat>=105&&Beat<140)Keys|=(Frame/160)%2?Sand::Right:Sand::Left;
+        if(Beat<47)Keys|=Sand::Guard;
+        else if(Beat<78)Keys|=(Frame/160)%2?Sand::Light:Sand::Heavy;
+        else if(Beat>=140)Keys|=Sand::Back;
+        return Keys;
+    }
+    bool Wind=false;
+    bool Observe(const Sand::Game& Game,const FResolution& Video,int W,int H){
+        const double Now=FPlatformTime::Seconds();
+        ++Frame;
+        if(Frame>Warmup){
+            Contacts+=int(Game.contacts!=0);
+            const double Ms=(Now-Last)*1000.;
+            History.frame(Lane,Ms);Total+=Ms;
+        }
+        Last=Now;
+        if(Frame!=Warmup+Samples)return false;
+        const auto S=History.frames(Lane);
+        const bool Valid=S.count==Samples&&Total>0&&W>0&&H>0&&Game.playerView&&Game.field;
+        const FString Report=FString::Printf(TEXT("ARENA_PERF frames=%d width=%d height=%d elapsed_ms=%.3f fps=%.2f low1=%.2f p50_ms=%.3f p95_ms=%.3f p99_ms=%.3f worst_ms=%.3f over50=%d contacts=%d resets=%d wind=%d dlss=%d pct=%.2f method=\"%s\" gpu=\"%s\""),
+            int(S.count),W,H,Total,Valid?1000.*Samples/Total:0.,S.lowFps,S.p50,S.p95,S.p99,S.worst,int(S.hitches),
+            Contacts,Restarts,int(Wind),int(Video.Active),Video.Percent,*Video.Label,*FPlatformMisc::GetPrimaryGPUBrand());
+        UE_LOG(LogTemp,Display,TEXT("%s"),*Report);
+        const bool Saved=Valid&&FFileHelper::SaveStringToFile(Report+LINE_TERMINATOR,*(FPaths::ProjectSavedDir()/TEXT("ArenaBenchmark.txt")),FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM);
+        FPlatformMisc::RequestExitWithStatus(false,Saved?0:4);
+        return true;
+    }
+};
+
+// The HUD registers the rows it actually painted, in navigation order.
+// Pointer and keyboard actions use the same rows, including on letterboxed displays.
+struct FArenaPanel {
+    enum class View { None, Root, Options, Guide, Leaving };
+    enum class Task { Resume, Options, Guide, Leave, Return, Accept, Quality, Scale, Cap, Audio, Aim, Sky, Metrics };
+    struct Row { Task Id; Folio::Area Box; float Left=0; };
+    Row Rows[10]{};
+    int Count=0;
+    View Drawn=View::None;
+    Task Focus=Task::Resume;
+    bool Settings=false;
+    float LastX=-1,LastY=-1;
+    View Current(bool Pause,bool Help,bool Confirm)const{
+        if(Confirm)return View::Leaving;
+        if(Help)return View::Guide;
+        return !Pause?View::None:Settings?View::Options:View::Root;
+    }
+    void Begin(View Page){
+        Count=0;
+        if(Page==Drawn)return;
+        LastX=LastY=-1;
+        if(Page==View::Options)Focus=Task::Quality;
+        else if(Page==View::Leaving||Page==View::Guide)Focus=Task::Return;
+        else if(Drawn==View::Options)Focus=Task::Options;
+        else if(Drawn==View::Guide)Focus=Task::Guide;
+        else if(Drawn==View::Leaving)Focus=Task::Leave;
+        else Focus=Task::Resume;
+        Drawn=Page;
+    }
+    bool Add(Task Id,Folio::Area Box,float Left=0){
+        check(Count<int(UE_ARRAY_COUNT(Rows)));
+        Rows[Count++]={Id,Box,Left};
+        return Focus==Id;
+    }
+    void Move(int Step){
+        for(int I=0;I<Count;++I)if(Rows[I].Id==Focus){
+            Focus=Rows[(I+Step+Count)%Count].Id;
+            return;
+        }
+    }
+    int Pointer(float X,float Y,int W,int H,bool Click){
+        const float S=FMath::Min(W/1440.f,H/810.f);
+        if(S<=0)return 0;
+        const bool Moved=LastX>=0&&(X!=LastX||Y!=LastY);
+        LastX=X;LastY=Y;
+        if(!Moved&&!Click)return 0;
+        X=(X-(W-1440*S)*.5f)/S;
+        Y=(Y-(H-810*S)*.5f)/S;
+        for(int I=0;I<Count;++I){
+            const auto& Item=Rows[I];
+            if(!Item.Box.contains(X,Y))continue;
+            Focus=Item.Id;
+            if(!Click)return 0;
+            return Item.Left>0&&X<Item.Left?-1:1;
+        }
+        return 0;
+    }
+    void Close(){*this=FArenaPanel{};}
+};
+
+// Opt in to an unattended input replay. It uses the real player controller,
+// a synthetic pointer location only for offscreen rendering, and no save writes.
+struct FArenaPauseProbe {
+    int Frame=FParse::Param(FCommandLine::Get(),TEXT("ArenaPauseTest"))&&
+        FParse::Param(FCommandLine::Get(),TEXT("RenderOffscreen"))&&
+        FParse::Param(FCommandLine::Get(),TEXT("unattended"))?0:-1;
+    float X=-1,Y=-1,Time=0;
+    int Gold=0,Checks=0,Failures=0,Mode=0;
+    bool RTX=false;
+    FString Failed;
+    void Test(bool OK){
+        ++Checks;
+        if(!OK){++Failures;Failed+=FString::Printf(TEXT("_%d"),Frame);}
+    }
+    static void Capture(const TCHAR* Name){
+        FScreenshotRequest::RequestScreenshot(FPaths::ProjectSavedDir()/FString::Printf(TEXT("CP02%s.png"),Name),false,false);
+    }
+};
+
 struct FArenaRuntime
 {
+    FArenaPanel Panel;
+    FArenaPauseProbe Probe;
+    FArenaMeter Meter;
     FFallingWeapon EdgeA,EdgeB;
     FPerformer Hero, Rival;
     FCourtPerformance HeroPerformance,OtherPerformance;
@@ -116,16 +392,17 @@ struct FArenaRuntime
     FWestGate Passage;
     FSquall Weather;
     FResolution Video;
+    FArenaGraphics Graphics;
     Sand::Spectacle Spectators;
-    Sand::Mesh Banners,Petals;
+    Sand::Mesh Petals;
     bool ShowDebug=false;
     int PortableFrame=FParse::Param(FCommandLine::Get(),TEXT("ArenaPortableCheck"))&&
         FParse::Param(FCommandLine::Get(),TEXT("RenderOffscreen"))?0:-1;
     Sand::Game Duel;
     Sand::RivalRhythm Rhythm;
-    Sand::Mesh Characters, Flags;
+    Sand::Mesh Characters;
     Sand::ContactDrops Drops;
-    float NextCloth=0,Entrance=0,Slow=0;
+    float Entrance=0,Slow=0;
     TArray<FVector> Points,Normals;
     TArray<FColor> Colors;
     TArray<int32> Indices;
@@ -149,7 +426,7 @@ struct FArenaRuntime
     Folio::Link Hover=Folio::Link::NoneHere;
     Folio::Page Menu() const {
         using Page=Folio::Page;
-        const bool Busy=Story.active()||Arrival.active()||Verify||Reel||InputTest||TeamTest;
+        const bool Busy=Story.active()||(Arrival.active()&&!Paused)||Verify||Reel||InputTest||TeamTest;
         const auto Base=Folio::menu(Busy,Title,Paused,Help,Confirm);
         if(Busy||Base!=Page::Outside||Duel.wait<=.85f)return Base;
         if(Duel.phase==Sand::Champion)return Page::Crown;
@@ -369,11 +646,201 @@ struct FArenaRuntime
 #else
     static constexpr bool Verify=false,InputTest=false,Reel=false,ViewTest=false,GateTest=false,Technical=false,TeamTest=false,ShopTest=false;
 #endif
+    void WeatherStep(int Step){
+        auto& Sky=Duel.climate;
+        Sky.forced=(Sky.forced+1+Step+4)%4-1;
+        Sky.sky=FMath::Max(0,Sky.forced);
+        Sky.next=15;
+    }
+    void SoundToggle(){
+        Muted=!Muted;
+        Graphics.Save(Sens,Muted);
+    }
+    void PanelInput(APlayerController* PC,int W,int H){
+        using Task=FArenaPanel::Task;
+        using View=FArenaPanel::View;
+        const auto Press=[&](const FKey& Key){return PC->WasInputKeyJustPressed(Key);};
+        const bool Click=Press(EKeys::LeftMouseButton);
+        int Side=0;
+        float X=0,Y=0;
+        if(Probe.Frame>=0){
+            if(Probe.X>=0){
+                const float S=FMath::Min(W/1440.f,H/810.f);
+                Side=Panel.Pointer((W-1440*S)*.5f+Probe.X*S,(H-810*S)*.5f+Probe.Y*S,W,H,Click);
+            }
+        }else if(PC->GetMousePosition(X,Y))Side=Panel.Pointer(X,Y,W,H,Click);
+
+        auto Resume=[&](){
+            Paused=Help=Confirm=false;
+            Duel.prev=0;
+            Panel.Close();
+        };
+        auto Back=[&](){
+            if(Confirm)Confirm=false;
+            else if(Help)Help=false;
+            else if(Panel.Settings)Panel.Settings=false;
+            else Resume();
+            if(Title)Panel.Close();
+        };
+        if(Press(EKeys::Escape)||Press(EKeys::P)){Back();return;}
+        if(Press(EKeys::M)){SoundToggle();return;}
+        if(Press(EKeys::F1)&&!Confirm){
+            Help=!Help;
+            if(!Help&&Title)Panel.Close();
+            return;
+        }
+        if(Press(EKeys::T)&&Paused&&Panel.Drawn==View::Root){Confirm=true;return;}
+        const int Nav=int(Press(EKeys::Down)||Press(EKeys::MouseScrollDown))
+                     -int(Press(EKeys::Up)||Press(EKeys::MouseScrollUp));
+        const int Arrow=int(Press(EKeys::Right))-int(Press(EKeys::Left));
+        if(Nav){Panel.Move(Nav);return;}
+        if(Arrow&&Panel.Drawn==View::Leaving){Panel.Move(Arrow);return;}
+        if(Arrow&&Panel.Drawn==View::Root){
+            Sens=FMath::Clamp(Sens+Arrow,1,6);
+            Graphics.Save(Sens,Muted);
+            return;
+        }
+        if(!Side&&!Press(EKeys::Enter)&&!(Arrow&&Panel.Drawn==View::Options&&Panel.Focus!=Task::Return))return;
+        const int Step=Side?Side:Arrow?Arrow:1;
+        switch(Panel.Focus){
+        case Task::Resume: Resume();return;
+        case Task::Options: Panel.Settings=true;return;
+        case Task::Guide: Help=true;return;
+        case Task::Leave: Confirm=true;return;
+        case Task::Return: Back();return;
+        case Task::Accept:
+            if(!Confirm)return;
+            if(Title){PC->ConsoleCommand(TEXT("quit"));return;}
+            if(Arrival.active())Arrival.finish(Duel);
+            Store.Close();
+            Visit={};ReturnFade=Entrance=Slow=Intro=0;
+            Duel.restart();Director.Fresh=true;Transition=true;Title=true;
+            Resume();return;
+        case Task::Quality:
+            Graphics.Preset=(Graphics.Preset+Step+4)%4;
+            if(Video.Active)Graphics.Requested=FArenaGraphics::Preferred(Graphics.Preset);
+            Graphics.ApplyQuality();
+            Graphics.Apply(Video,W,H);
+            break;
+        case Task::Scale: Graphics.Select(Step);Graphics.Apply(Video,W,H);break;
+        case Task::Cap: Graphics.CapIndex=(Graphics.CapIndex+Step+5)%5;Graphics.Limit();break;
+        case Task::Audio: SoundToggle();return;
+        case Task::Aim: Sens=FMath::Clamp(Sens+Step,1,6);break;
+        case Task::Sky: WeatherStep(Step);return;
+        case Task::Metrics: ShowDebug=!ShowDebug;return;
+        }
+        Graphics.Save(Sens,Muted);
+    }
+    // -ArenaPauseTest -RenderOffscreen -unattended. Use the HUD's real row
+    // bounds instead of a second list of screen coordinates in the driver.
+    void ReplayPanel(APlayerController* PC){
+        using Task=FArenaPanel::Task;
+        using View=FArenaPanel::View;
+        const int Frame=++Probe.Frame;
+        Probe.X=-1;
+        auto Pulse=[&](const FKey& Key,int At,int Duration=2){
+            if(Frame!=At&&Frame!=At+Duration)return;
+            const bool Down=Frame==At;
+            PC->InputKey(FInputKeyEventArgs(nullptr,FInputDeviceId::CreateFromInternalId(0),
+                Key,Down?IE_Pressed:IE_Released,Down?1.f:0.f,false,FPlatformTime::Cycles64()));
+        };
+        auto Pick=[&](Task Id,int At,bool Minus=false,int Duration=2){
+            Pulse(EKeys::LeftMouseButton,At,Duration);
+            if(Frame!=At&&Frame!=At+1)return;
+            for(int I=0;I<Panel.Count;++I)if(Panel.Rows[I].Id==Id){
+                const auto& Row=Panel.Rows[I];
+                Probe.X=Row.Box.x+(Minus?-.4f:.4f)*Row.Box.w;
+                Probe.Y=Row.Box.y;
+                return;
+            }
+            if(Frame==At)Probe.Test(false);
+        };
+        if(Frame==55)Probe.Capture(TEXT("Fight"));
+        Pulse(EKeys::Escape,65);
+        if(Frame==74){
+            Probe.Test(Paused&&Panel.Drawn==View::Root&&Panel.Focus==Task::Resume);
+            Probe.Time=Duel.roundTime;Probe.Gold=Duel.purse.gold;
+            Probe.RTX=Video.Active;Probe.Mode=Graphics.Requested;
+            Probe.Capture(TEXT("Pause"));
+        }
+        Pulse(EKeys::Down,78);Pulse(EKeys::Enter,83);
+        if(Frame==92){
+            Probe.Test(Panel.Drawn==View::Options&&Panel.Focus==Task::Quality);
+            Probe.Capture(TEXT("Settings"));
+        }
+        Pulse(EKeys::Left,96);
+        if(Frame==101)Probe.Test(Graphics.Preset==FArenaGraphics::Fast);
+        Pulse(EKeys::Right,104);
+        if(Frame==110)Probe.Test(Graphics.Preset==FArenaGraphics::Balanced);
+        Pick(Task::Cap,113,true);
+        if(Frame==119)Probe.Test(Graphics.CapIndex==1);
+        Pick(Task::Audio,122);Pick(Task::Aim,127);
+        if(Frame==134)Probe.Test(Muted&&Sens==4);
+        Pulse(EKeys::M,136);
+        Pick(Task::Scale,139);
+        if(Frame==142)Probe.Test(Graphics.Requested!=Probe.Mode);
+        if(Probe.RTX)Pick(Task::Scale,143);
+        if(Frame==146)Probe.Test(!Video.Active&&Graphics.Requested==FArenaGraphics::Native&&Video.Percent==100.f);
+        if(Probe.RTX)Pick(Task::Scale,147,true);
+        Pick(Task::Scale,151,true);
+        if(Frame==156)Probe.Test(Graphics.Requested==Probe.Mode&&Video.Active==Probe.RTX);
+        Pulse(EKeys::Escape,158);
+        Pick(Task::Guide,164);
+        if(Frame==171){
+            Probe.Test(Panel.Drawn==View::Guide&&Help);
+            Probe.Capture(TEXT("Guide"));
+        }
+        Pulse(EKeys::Enter,175);
+        Pick(Task::Leave,182);
+        if(Frame==189){
+            Probe.Test(Panel.Drawn==View::Leaving&&Panel.Focus==Task::Return);
+            Probe.Capture(TEXT("Confirm"));
+        }
+        Pulse(EKeys::Enter,192);
+        Pulse(EKeys::LeftMouseButton,195);
+        if(Frame==195||Frame==196){Probe.X=1190;Probe.Y=590;}
+        if(Frame==198){
+            Probe.Test(Panel.Drawn==View::Root&&!Confirm&&Paused&&!Title);
+            Probe.Test(!Muted&&Duel.roundTime==Probe.Time&&Duel.purse.gold==Probe.Gold);
+        }
+        Pick(Task::Resume,200,false,10);
+        if(Frame==206)Probe.Test(!Paused&&!Title&&Duel.roundTime>Probe.Time&&
+            !(Duel.prev&Sand::Light)&&(BlockedButtons&Sand::Light));
+        if(Frame==216)Probe.Test(!(BlockedButtons&Sand::Light));
+        Pulse(EKeys::P,220);Pulse(EKeys::T,226);
+        Pick(Task::Accept,234);
+        if(Frame==241)Probe.Test(Title&&!Paused&&!Confirm&&Duel.wins()==0);
+        Pulse(EKeys::Escape,244);Pulse(EKeys::Escape,250);
+        if(Frame==257){
+            Probe.Test(Title&&!Confirm&&!Help);
+            Meter.Reset(Duel);Title=false;
+            Probe.Test(Arrival.begin(Duel));
+        }
+        Pulse(EKeys::Escape,269);
+        if(Frame==276){
+            Probe.Test(Paused&&Arrival.active()&&Panel.Drawn==View::Root);
+            Probe.Time=Arrival.age();
+            Probe.Capture(TEXT("Court"));
+        }
+        Pulse(EKeys::Enter,281);
+        if(Frame==287)Probe.Test(!Paused&&Arrival.active()&&Arrival.age()>Probe.Time);
+        Pulse(EKeys::Enter,291);
+        if(Frame==302){
+            Probe.Test(!Arrival.active()&&!Paused&&!Title);
+            int W=0,H=0;PC->GetViewportSize(W,H);
+            const FString Report=FString::Printf(TEXT("ARENA_PAUSE checks=%d failures=%d frames=%d width=%d height=%d dlss=%d failed=%s"),
+                Probe.Checks,Probe.Failures,Frame,W,H,int(Probe.RTX),Probe.Failed.IsEmpty()?TEXT("none"):*Probe.Failed);
+            UE_LOG(LogTemp,Display,TEXT("%s"),*Report);
+            const bool Saved=FFileHelper::SaveStringToFile(Report+LINE_TERMINATOR,*(FPaths::ProjectSavedDir()/TEXT("ArenaPauseTest.txt")),FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM);
+            FPlatformMisc::RequestExitWithStatus(false,Saved&&!Probe.Failures?0:5);
+        }
+    }
     void Play(APlayerController* PC,float Dt){
 #if !UE_BUILD_SHIPPING
         if(InputTest){Dt=1.f/60;TestController(PC);}
         if(TeamTest&&!Arrival.active()){Dt=1.f/60;TeamInput(PC);}
 #endif
+        if(Probe.Frame>=0)ReplayPanel(PC);
         using Link=Folio::Link;
         const auto Page=Menu();
         Hover=Link::NoneHere;
@@ -398,12 +865,28 @@ struct FArenaRuntime
             }
         };
         int Keys=ReadButtons(PC);
+        int32 OutputW=0,OutputH=0;
+        PC->GetViewportSize(OutputW,OutputH);
+        const bool NextMode=Press(EKeys::F5)&&!Meter.Run;
+        if(NextMode)Graphics.Select(1);
+        if(!Video.Set||NextMode||Graphics.Size!=FIntPoint(OutputW,OutputH)){
+            Graphics.Apply(Video,OutputW,OutputH);
+            if(NextMode)Graphics.Save(Sens,Muted);
+        }
+        if(!Meter.Run&&Press(EKeys::F6))WeatherStep(1);
+        if(!Meter.Run&&Press(EKeys::F3))ShowDebug=!ShowDebug;
+        if(Panel.Count&&Panel.Drawn==Panel.Current(Paused,Help,Confirm)){
+            Duel.clearAudioEvents();
+            BlockedButtons=Keys;
+            PanelInput(PC,OutputW,OutputH);
+            return;
+        }
         if(Arrival.active()){
             // Do not forward held attacks, movement or skip to the first live frame.
             BlockedButtons=Keys;
-            if(Press(EKeys::M))Muted=!Muted;
+            if(Press(EKeys::M))SoundToggle();
             if(Press(EKeys::P)||Press(EKeys::Escape))Paused=!Paused;
-            if(!TeamTest&&!FApp::HasFocus())Paused=true;
+            if(!TeamTest&&Probe.Frame<0&&!FApp::HasFocus())Paused=true;
             if(Paused)return;
             Clock+=Dt;
             Arrival.advance(Duel,FMath::Clamp(Dt,0.f,.12f),Press(EKeys::Enter));
@@ -417,19 +900,7 @@ struct FArenaRuntime
         }
         BlockedButtons=Folio::blocked(Page,BlockedButtons,Keys,Sand::Light|Sand::Heavy);
         Keys&=~BlockedButtons;
-        if(!Video.Set||Press(EKeys::F5)){
-            if(Video.Set)Video.Mode=(Video.Mode+1)%4;
-            int32 Width,Height; PC->GetViewportSize(Width,Height);
-            if(Width>0 && Height>0)Video.Apply({Width,Height});
-        }
-        if(Press(EKeys::F6)){
-            auto& WeatherState=Duel.climate;
-            WeatherState.forced=WeatherState.forced>=2?-1:WeatherState.forced+1;
-            WeatherState.sky=WeatherState.forced>=0?WeatherState.forced:0;
-            WeatherState.next=15;
-        }
-        if(Press(EKeys::F3))ShowDebug=!ShowDebug;
-        if(!Verify && !Reel){
+        if(!Verify && !Reel && !Meter.Run){
             bool ClosingMenu=Title||Paused;
             if(Title&&!Confirm&&!Help&&!InputTest){
                 if(Press(EKeys::Down)||Press(EKeys::Up)){
@@ -445,7 +916,7 @@ struct FArenaRuntime
             if(Title && !Confirm && !Help && Press(EKeys::Tab)){
                 Duel.veteran=!Duel.veteran;Duel.restart();Transition=true;
             }
-            if(Press(EKeys::M))Muted=!Muted;
+            if(Press(EKeys::M))SoundToggle();
             if(Press(EKeys::F1)){
                 Help=!Help;
                 if(!Title)Paused=true;
@@ -456,7 +927,7 @@ struct FArenaRuntime
                 else if(Title)Confirm=true;
                 else Paused=!Paused;
             }
-            if(!Title && !InputTest && !TeamTest && !FApp::HasFocus())Paused=true;
+            if(!Title && !InputTest && !TeamTest && Probe.Frame<0 && !FApp::HasFocus())Paused=true;
             if(Title||Paused){
                 if(Press(EKeys::Left))Sens=FMath::Max(1,Sens-1);
                 if(Press(EKeys::Right))Sens=FMath::Min(6,Sens+1);
@@ -481,6 +952,7 @@ struct FArenaRuntime
         if(Verify){Dt=1.f/60;Keys=ShopTest?ShopKeys():RingTest?RingKeys():Chapters?ChapterKeys():ShieldCheck?ShieldKeys():ImpactCheck?ImpactKeys():Cards?CardKeys():Technical?TrialKeys():Tour?TourKeys():Injury?InjuryKeys():TestInput();}
         if(Reel)Keys=ReelKeys();
 #endif
+        if(Meter.Run)Keys=Meter.Input(Duel);
         Duel.clearAudioEvents();
         if(Paused)return;
         Clock+=Dt;
@@ -506,7 +978,7 @@ struct FArenaRuntime
             }
 #endif
         }
-        if(!Verify && !Reel&&Duel.phase==Sand::Fight){
+        if(!Verify && !Reel&&!Meter.Run&&Duel.phase==Sand::Fight){
             if(FMath::Abs(MouseX)+FMath::Abs(MouseY)>.1f)Director.Manual=.17f;
             Duel.rotateView(MouseX*.001f*Sens,-MouseY*.001f*Sens);
         }
@@ -542,7 +1014,7 @@ struct FArenaRuntime
         if(Duel.phase!=Before){
             Transition=true;
             if(Duel.phase==Sand::Fight){Intro=1.5f;Entrance=Reel?2.35f:0;Director.Fresh=true;}
-            if(!Verify && !InputTest && !TeamTest && !Reel && Duel.wins()>Best[RecordIndex()]){
+            if(!Verify && !InputTest && !TeamTest && !Reel && !Meter.Run && Probe.Frame<0 && Duel.wins()>Best[RecordIndex()]){
                 Best[RecordIndex()]=Duel.wins();
                 FFileHelper::SaveStringToFile(FString::FromInt(Best[RecordIndex()]),*Record[RecordIndex()]);
             }
@@ -659,23 +1131,10 @@ void AArenaHUD::BeginPlay()
     Super::BeginPlay();
     if(!PlayerOwner)return;
     Runtime=new FArenaRuntime;
-    // These switches affect this play session only. All builds carry the
-    // same cooked maps, animation data, music and high resolution textures.
-    const bool Laptop=FParse::Param(FCommandLine::Get(),TEXT("ArenaLaptop"));
-    const bool Cinema=FParse::Param(FCommandLine::Get(),TEXT("ArenaMax"));
-    if(Laptop||Cinema){
-        Scalability::FQualityLevels Quality;
-        Quality.SetFromSingleQualityLevel(Laptop?1:4);
-        Quality.ResolutionQuality=100.f;
-        Scalability::SetQualityLevels(Quality,true);
-        Runtime->Video.Mode=0;
-        if(Laptop){
-            if(auto* Pool=IConsoleManager::Get().FindConsoleVariable(TEXT("r.Streaming.PoolSize")))
-                Pool->Set(1600,ECVF_SetByCode);
-        }
-        UE_LOG(LogTemp,Display,TEXT("ARENA_QUALITY preset=%s texture=%d shadow=%d render=100"),
-            Laptop?TEXT("laptop"):TEXT("cinematic"),Quality.TextureQuality,Quality.ShadowQuality);
-    }
+    Runtime->Meter.Run&=!Runtime->InputTest&&!Runtime->TeamTest&&!Runtime->Verify&&!Runtime->Reel;
+    const bool Test=Runtime->Verify||Runtime->InputTest||Runtime->Reel||Runtime->TeamTest||Runtime->Meter.Run;
+    if(Test)Runtime->Probe.Frame=-1;
+    Runtime->Graphics.Start(Test||Runtime->Probe.Frame>=0,Runtime->Sens,Runtime->Muted);
     BookCanvasFont=NewObject<UFont>(this);
     BookCanvasFont->FontCacheType=EFontCacheType::Runtime;
     const FString Pages=FPaths::ProjectContentDir()/TEXT("Manuscript");
@@ -685,13 +1144,6 @@ void AArenaHUD::BeginPlay()
         Runtime->BookFace=MakeShared<FCompositeFont>(FName(TEXT("Regular")),FontFile,EFontHinting::AutoLight,EFontLoadingPolicy::LazyLoad);
     if(!Pigments||!Runtime->BookFace)
         UE_LOG(LogTemp,Warning,TEXT("Manuscript art missing. Check Content/Manuscript staging."));
-    // Leave fine contact shadows on. Avoid drawing non-Nanite props into the coarse pages.
-    if(auto* Coarse=IConsoleManager::Get().FindConsoleVariable(TEXT("r.Shadow.Virtual.NonNanite.IncludeInCoarsePages")))
-        Coarse->Set(0,ECVF_SetByCode);
-    if(auto* DirectionalBias=IConsoleManager::Get().FindConsoleVariable(TEXT("r.Shadow.Virtual.ResolutionLodBiasDirectional")))
-        DirectionalBias->Set(-.5f,ECVF_SetByCode);
-    if(auto* MovingBias=IConsoleManager::Get().FindConsoleVariable(TEXT("r.Shadow.Virtual.ResolutionLodBiasDirectionalMoving")))
-        MovingBias->Set(-.5f,ECVF_SetByCode);
     Runtime->Duel.field=true;
 #if !UE_BUILD_SHIPPING
     if((Runtime->InputTest&&!Runtime->ViewTest&&!Runtime->GateTest)||Runtime->Injury)Runtime->Duel.field=false;
@@ -701,6 +1153,11 @@ void AArenaHUD::BeginPlay()
     Runtime->Duel.requestEntry=Runtime->Duel.playerView&&!Runtime->ViewTest;
     if(!Runtime->Verify&&!Runtime->Reel&&!Runtime->InputTest)Runtime->Duel.series=Sand::Series::Story;
     Runtime->Duel.restart();
+    if(Runtime->Meter.Run||Runtime->Probe.Frame>=0){
+        Runtime->Title=false;
+        Runtime->Meter.Reset(Runtime->Duel);
+        if(Runtime->Probe.Frame>=0){Runtime->Duel.a.p={-1.35f,0,0};Runtime->Duel.b.p={1.35f,0,0};}
+    }
     FString Record;
     for(int Index=0;Index<6;++Index){
         if(!Runtime->Verify && !Runtime->Reel && FFileHelper::LoadFileToString(Record,*Runtime->Record[Index]))
@@ -731,6 +1188,27 @@ void AArenaHUD::BeginPlay()
     Geometry->RegisterComponent();
     Geometry->SetMaterial(0,LoadObject<UMaterialInterface>(nullptr,
         TEXT("/Game/BBAEBIUS/Generated/M_ArenaVertex.M_ArenaVertex")));
+    // Separate the immutable banner buffers from the frequently rebuilt dust
+    // sections. Deformation stays on the GPU even while the camera moves.
+    {
+        auto* Standards=NewObject<UProceduralMeshComponent>(Stage);
+        Standards->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+        Standards->SetCanEverAffectNavigation(false);
+        Standards->SetMobility(EComponentMobility::Static);
+        Standards->SetCastShadow(false);
+        Standards->SetBoundsScale(1.08f);
+        UMaterialInterface* Fabric=nullptr;
+        if(FPackageName::DoesPackageExist(TEXT("/Game/BBAEBIUS/Generated/M_StandardWind")))
+            Fabric=LoadObject<UMaterialInterface>(nullptr,TEXT("/Game/BBAEBIUS/Generated/M_StandardWind.M_StandardWind"));
+        Standards->SetMaterial(0,Fabric?Fabric:Geometry->GetMaterial(0));
+        Sand::Mesh Rest;
+        Sand::standards(Rest,0);
+        Runtime->Upload(Standards,0,Rest);
+        Standards->RegisterComponent();
+        Runtime->Meter.Wind=Fabric!=nullptr;
+        UE_LOG(LogTemp,Display,TEXT("ARENA_WEAVE vertices=%d wind=%d"),Rest.size,int(Fabric!=nullptr));
+        Runtime->Points.Empty();Runtime->Normals.Empty();Runtime->Colors.Empty();Runtime->Indices.Empty();
+    }
     {
         Sand::Mesh Stands;
         Runtime->Gallery.Build(Stage);Sand::battlefield(Stands,Runtime->Standards);
@@ -868,7 +1346,7 @@ bool AArenaHUD::TickPrologue(float DeltaSeconds)
         TitleCursor(false);
         UGameplayStatics::SetGlobalTimeDilation(GetWorld(),1.f);
     }
-    if(Press(EKeys::M))R.Muted=!R.Muted;
+    if(Press(EKeys::M))R.SoundToggle();
     if(StoryPlayer&&StoryPlayer->HasError())Book.failed=true;
     const double Position=StoryPlayer?StoryPlayer->GetTime().GetTotalSeconds():0.;
     bool Skip=Press(EKeys::Enter)||Press(EKeys::Escape);
@@ -927,11 +1405,13 @@ void AArenaHUD::Tick(float DeltaSeconds)
     if(Runtime->Lab){Runtime->Lab->Step();return;}
 #endif
     auto& Game=Runtime->Duel;
+    if(Runtime->Meter.Run||Runtime->Probe.Frame>=0)DeltaSeconds=.01f;
     if(Runtime->TeamTest&&Runtime->Arrival.active()&&!Runtime->Story.active())
         DeltaSeconds=1.f/30;
     Runtime->FrameStep=FMath::Clamp(DeltaSeconds,0.f,.12f);
     if(TickPrologue(DeltaSeconds))return;
     if(!Runtime->Story.active())Runtime->Play(PlayerOwner,DeltaSeconds);
+    Runtime->Graphics.Count(!Runtime->Paused&&!Runtime->Title&&!Runtime->Arrival.active());
     const bool MouseMenu=Runtime->Menu()!=Folio::Page::Outside;
     if(MouseMenu!=bool(PlayerOwner->bShowMouseCursor))TitleCursor(MouseMenu);
     float MotionRate=1;
@@ -1064,12 +1544,6 @@ void AArenaHUD::Tick(float DeltaSeconds)
             Runtime->CheckFrame,int(S.cheer>0),int(Runtime->Petals.size>0),int(Rising));
     }
 #endif
-    if(Runtime->Clock>=Runtime->NextCloth){
-        Runtime->NextCloth=Runtime->Clock+.0416f;
-        Sand::standards(Runtime->Flags,Runtime->Clock);
-        Runtime->Upload(Geometry,1,Runtime->Flags);
-        if(Geometry->GetMaterial(1)!=Geometry->GetMaterial(0))Geometry->SetMaterial(1,Geometry->GetMaterial(0));
-    }
     auto Meters=[](const FVector& Point){
         const FVector W=Point*.01;
         return Sand::V{float(W.X),float(W.Y),float(W.Z)};
@@ -1222,6 +1696,7 @@ void AArenaHUD::Tick(float DeltaSeconds)
         {float(Eye.X*.01),float(Eye.Y*.01),float(Eye.Z*.01)},
         {float(Aim.X-Eye.X),float(Aim.Y-Eye.Y),float(Aim.Z-Eye.Z)},Runtime->Title||Runtime->Arrival.active());
     Runtime->Audio(CrowdSound);
+    if(Runtime->Meter.Run&&Runtime->Meter.Observe(Game,Runtime->Video,W,H))return;
     if(Runtime->PortableFrame>=0){
         const int Sample=++Runtime->PortableFrame;
         if(Sample==90){
@@ -1293,6 +1768,10 @@ void AArenaHUD::DrawHUD()
         DrawRect(C(0,0,0,R.Story.darkness()),0,0,W,H);
         return;
     }
+    if(R.Arrival.active()&&R.Paused){
+        Illumination::DrawMenu(*this,Canvas,Pigments,BookCanvasFont,R);
+        return;
+    }
     if(R.Arrival.active()){
         using Shot=Sand::StoryEntrance::Shot;
         const auto ShotId=R.Arrival.shot;
@@ -1325,8 +1804,7 @@ void AArenaHUD::DrawHUD()
             Text(Other?Names[G.style()]:TEXT("배민우"),X,515,31,Paper);
             Text(Other?TEXT("무르밀로"):TEXT("훈련생"),X,557,17,Paper);
         }
-        if(R.Paused)Text(TEXT("일시 정지     P  계속"),720,408,20,Paper);
-        else if(Time<3.5f||ShotId==Shot::Prepare)
+        if(Time<3.5f||ShotId==Shot::Prepare)
             Text(TEXT("ENTER   결투로 건너뛰기"),1262,771,13,Paper);
         DrawRect(C(0,0,0,R.Arrival.blackout()),0,0,W,H);
         return;
@@ -1354,7 +1832,7 @@ void AArenaHUD::DrawHUD()
     const FString RivalTitle=Card.ranked()?
         FString::Printf(TEXT("%s   ·   %d단계"),Classes[int(G.b.school)],G.b.rank):FString(Names[G.style()]);
     if(R.ShowDebug){
-        Text(FString::Printf(TEXT("F5  %s  %.0f%%     F6  %s     %.1f m/s"),*R.Video.Label,R.Video.Percent,
+        Text(FString::Printf(TEXT("%.0f FPS     %s     %s  %.0f%%     %s     %.1f m/s"),R.Graphics.LiveFPS,FArenaGraphics::Name(R.Graphics.Preset),*R.Video.Label,R.Video.Percent,
             G.climate.forced<0?TEXT("자동"):G.climate.sky==2?TEXT("눈"):G.climate.sky==1?TEXT("소나기"):TEXT("맑음"),G.a.speed),720,792,12,Paper);
     }
     const TCHAR* Zones[]={TEXT("가슴"),TEXT("방패 팔"),TEXT("다리"),TEXT("머리")};
