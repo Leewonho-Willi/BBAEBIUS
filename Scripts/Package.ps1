@@ -65,8 +65,13 @@ if(!(Test-Path -LiteralPath $Material) -or !(Test-Path -LiteralPath $Patina) -or
 function Initialize-ArenaAssets([string]$Script,[string[]]$Expected){
     $Folder=Join-Path $Root 'Content\BBAEBIUS\Generated'
     $Missing=$Expected | Where-Object {!(Test-Path -LiteralPath (Join-Path $Folder "$_.uasset"))}
-    if(!$Missing){return}
     $Path=Join-Path $Root "Scripts\$Script.py"
+    if(!$Missing){
+        if($Script -ne 'BuildHarena'){return}
+        $Updated=(Get-Item -LiteralPath $Path).LastWriteTimeUtc
+        $Outdated=$Expected | Where-Object {(Get-Item -LiteralPath (Join-Path $Folder "$_.uasset")).LastWriteTimeUtc -lt $Updated}
+        if(!$Outdated){return}
+    }
     & $Editor $Project -run=pythonscript "-script=$Path" -nullrhi -unattended -nosplash -nosound -nop4 -stdout
     if($LASTEXITCODE){throw "$Script commandlet failed"}
     foreach($Name in $Expected){
@@ -75,11 +80,17 @@ function Initialize-ArenaAssets([string]$Script,[string[]]$Expected){
 }
 Initialize-ArenaAssets 'BuildSoldier' @('SK_Levy')
 Initialize-ArenaAssets 'ImportHorse' @('Warhorse\Warhorse\SkeletalMeshes\Warhorse','Warhorse\Warhorse\SkeletalMeshes\WarhorseGallop')
+Initialize-ArenaAssets 'BuildRideTack' @('M_RideHarness','M_RideStirrup')
 Initialize-ArenaAssets 'BuildWeather' @('M_WetHair','M_WetCoat')
 Initialize-ArenaAssets 'BuildFaces' @('M_Course','M_Cast','Faces')
 Initialize-ArenaAssets 'BuildGallery' @('M_GalleryWave','M_SkinShade','M_ClothShade')
-& $Uat BuildCookRun "-project=$Project" -noP4 -platform=Win64 "-clientconfig=$Configuration" -build -cook -map=/Engine/Maps/Entry -stage -pak -archive "-archivedirectory=$Destination" -unattended -utf8output -NoCompileEditor -nocompile -WaitForUATMutex '-AdditionalCookerOptions=-SkipZenStore -CoreLimit=6' '-ubtargs=-WaitMutex -MaxParallelActions=3' -nodebuginfo
+Initialize-ArenaAssets 'BuildHarena' @('M_Harena','M_ArenaSky','M_ArenaLocks')
+$CookLog=Join-Path $Root 'Saved\ArenaPackage.log'
+& $Uat BuildCookRun "-project=$Project" -noP4 -platform=Win64 "-clientconfig=$Configuration" -build -cook -map=/Engine/Maps/Entry -stage -pak -archive "-archivedirectory=$Destination" -unattended -utf8output -NoCompileEditor -nocompile -WaitForUATMutex '-AdditionalCookerOptions=-SkipZenStore -CoreLimit=6 -ini:Engine:[DevOptions.Shaders]:ShaderCompilerCoreCountThreshold=1 -ini:Engine:[DevOptions.Shaders]:PercentageUnusedShaderCompilingThreads=83' '-ubtargs=-WaitMutex -MaxParallelActions=1 -NoUBA' -nodebuginfo | Tee-Object -FilePath $CookLog
 if($LASTEXITCODE){throw "Packaging failed ($LASTEXITCODE)"}
+# UAT can report success even when the target shader silently falls back.
+$Failure='Failed to compile Material .*M_(Harena|ArenaSky|ArenaLocks|RideHarness|RideStirrup)|M_(Harena|ArenaSky|ArenaLocks|RideHarness|RideStirrup).*valid ShaderMap|Default Material will be used in game'
+if(Select-String -Path $CookLog -Pattern $Failure -Quiet){throw "Invalid material in the cooked game. Inspect $CookLog"}
 $Movie=Join-Path $Root 'Content\Movies\BbaebiusPrologue.mp4'
 if(Test-Path -LiteralPath $Movie){
     if((Get-Item -LiteralPath $Movie).Length -lt 1024){throw 'Fetch the full prologue MP4 with Git LFS before packaging.'}

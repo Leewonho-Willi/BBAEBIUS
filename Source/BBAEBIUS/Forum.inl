@@ -1,8 +1,41 @@
+// A course spans a fixed angle, so the inner and outer edges need different
+// widths. Adjacent courses meet on a radial plane, including at the 22 sector
+// boundaries. Six quads, with the same UV axes as the old rectangular blocks.
+namespace ArenaStory::Masonry {
+template<class Vector,class Surface>
+inline void course(Vector radial,Vector tangent,Vector up,double slope,double distance,
+                   double base,double depth,double height,Surface&& face){
+    const Vector left=radial-tangent*slope,right=radial+tangent*slope;
+    const Vector bottom=up*base,rise=up*height;
+    const double inner=distance-depth*.5,outer=distance+depth*.5;
+    const Vector a=left*inner+bottom,b=right*inner+bottom;
+    const Vector c=right*outer+bottom,d=left*outer+bottom;
+    face(b,c,d,a);
+    face(a+rise,d+rise,c+rise,b+rise);
+    face(a+rise,b+rise,b,a);
+    face(d,c,c+rise,d+rise);
+    face(d,d+rise,a+rise,a);
+    face(b,b+rise,c+rise,c);
+}
+} // namespace ArenaStory::Masonry
+
+#ifndef BBAEBIUS_COURSE_TEST
 #include "Components/BoxComponent.h"
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Components/SkyLightComponent.h"
 #include "Components/ExponentialHeightFogComponent.h"
 #include "Engine/StaticMesh.h"
+#include "Misc/PackageName.h"
+#include "Cavea.h"
+#include "SandBed.h"
+
+// The team's Studio pack includes the detailed materials. Legacy StageCast
+// checkouts keep their original shaded surface if the optional package is absent.
+static UMaterialInterface* ArenaFinish(const TCHAR* Name){
+    FString Path=FString(TEXT("/Game/BBAEBIUS/Generated/"))+Name;
+    if(!FPackageName::DoesPackageExist(Path))return nullptr;
+    return LoadObject<UMaterialInterface>(nullptr,*(Path+TEXT(".")+Name));
+}
 
 // Arcades are built in local radial coordinates. Texel density stays constant across spans.
 struct FMasonry {
@@ -20,6 +53,9 @@ struct FMasonry {
         for(int J:{0,2,1,0,3,2})Index.Add(Base+J);
     }
     void Block(FVector P,FVector X,FVector Y,FVector Z){
+        // Mirrored roof beams and laurel sprigs reverse the handedness of
+        // the basis. Keep the solid but point all six faces outwards.
+        if(((X^Y)|Z)<0.)Y=Y*(-1.);
         for(int I=0;I<3;I++){
             for(int D:{-1,1}){
                 FVector Q=P+Z*D,R=Y*D;
@@ -28,17 +64,25 @@ struct FMasonry {
             FVector Temp=X; X=Y; Y=Z; Z=Temp;
         }
     }
-    void Build(AActor* Stage,const TCHAR* Path){
+    void Build(AActor* Stage,const TCHAR* Path,const TCHAR* Finish=nullptr,unsigned Tint=0,bool Shadow=true){
+        if(!V.Num())return;
         auto* Mesh=NewObject<UProceduralMeshComponent>(Stage);
         Mesh->SetMobility(EComponentMobility::Static);
         Mesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-        Mesh->SetMaterial(0,Island<UMaterialInterface>(Path));
-        Mesh->CreateMeshSection(0,V,Index,N,UV,TArray<FColor>(),Tangents,false);
+        auto* Surface=Finish?ArenaFinish(Finish):nullptr;
+        Mesh->SetMaterial(0,Surface?Surface:Island<UMaterialInterface>(Path));
+        if(!Shadow||FCString::Strcmp(Path,TEXT("Surfaces/M_Silt"))==0)Mesh->SetCastShadow(false);
+        TArray<FColor> Dye;
+        if(Tint)Dye.Init(FLinearColor::FromSRGBColor(FColor(Tint>>16,(Tint>>8)&255,Tint&255,0)).ToFColor(false),V.Num());
+        Mesh->CreateMeshSection(0,V,Index,N,UV,Dye,Tangents,false);
         Mesh->RegisterComponent();
+        V.Reset();N.Reset();Index.Reset();UV.Reset();Tangents.Reset();
     }
 };
 
-static void BuildForum(AActor* Stage){
+#include "Colosseum.inl"
+
+static void BuildForum(AActor* Stage,Sand::Footing::Terrain& Terrain){
     auto* Ground=NewObject<UBoxComponent>(Stage);
     Stage->SetRootComponent(Ground);
     Ground->SetMobility(EComponentMobility::Static);
@@ -58,6 +102,7 @@ static void BuildForum(AActor* Stage){
             Batch->SetMobility(EComponentMobility::Static);
             Batch->SetStaticMesh(Island<UStaticMesh>(TEXT("Sculptures/SM_")+Name));
             Batch->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+            Batch->SetCastShadow(false);
         }
         FBox B=Batch->GetStaticMesh()->GetBoundingBox();
         FVector Size=B.GetSize();
@@ -66,136 +111,66 @@ static void BuildForum(AActor* Stage){
         FVector Anchor=B.GetCenter();Anchor.Z=B.Min.Z;
         FQuat Q(Z,Angle);
         Batch->AddInstance(FTransform(Q,Foot-Q.RotateVector(Anchor*S),S));
+        if(Name==TEXT("Fieldstone1")||Name==TEXT("Fieldstone2")){
+            Terrain.add({float(Foot.X),float(Foot.Y),cosf(Angle),sinf(Angle),
+                float(Size.X*Scale*.5),float(Size.Y*Scale*.5),float(Foot.Z)+Height});
+        }
     };
-    FMasonry Steps,Stone,Track;
-    Track.Face({-16200,-16200,0},{16200,-16200,0},{16200,16200,0},{-16200,16200,0},385);
-    Track.Build(Stage,TEXT("Surfaces/M_Silt"));
+    FMasonry Track;
+    if(ArenaFinish(TEXT("M_Harena"))){
+        Sand::SandBed::mesh([&](int X,int Y){
+            Track.N.Add(Z);Track.Tangents.Emplace(FVector::ForwardVector,false);
+            Track.UV.Emplace(X/385.,Y/385.);
+            return Track.V.Emplace(X,Y,0);
+        },[&](int A,int B,int C){Track.Index.Append({A,C,B});});
+        auto* Bed=NewObject<UProceduralMeshComponent>(Stage);
+        Bed->SetMobility(EComponentMobility::Movable);
+        Bed->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+        Bed->SetCanEverAffectNavigation(false);
+        Bed->SetMaterial(0,Island<UMaterialInterface>(TEXT("Surfaces/M_Silt")));
+        Bed->SetCastShadow(false);
+        Bed->CreateMeshSection(0,Track.V,Track.Index,Track.N,Track.UV,TArray<FColor>(),Track.Tangents,false);
+        Bed->RegisterComponent();
+        UE_LOG(LogTemp,Display,TEXT("ARENA_BED vertices=%d triangles=%d"),Track.V.Num(),Track.Index.Num()/3);
+    }else{
+        Track.Face({-18200,-18200,0},{18200,-18200,0},{18200,18200,0},{-18200,18200,0},385);
+        Track.Build(Stage,TEXT("Surfaces/M_Silt"));
+    }
+    BuildColosseum(Stage);
     constexpr double Turn=2*UE_DOUBLE_PI;
-    constexpr int Spans=132;
-    for(int I=0;I<Spans;I++){
-        double A=Turn*I/Spans;
-        FVector X=Radial(A),Y=Z^X;
-        auto Box=[&](FMasonry& M,double Radius,double Offset,double Bottom,double Depth,double Width,double Height){
-            M.Block(X*(Radius+11400)+Y*Offset+Z*(Bottom+Height*.5),X*(Depth*.5),Y*(Width*.5),Z*(Height*.5));
-        };
-        // Weathered concentric seats, an interrupted procession route and a ring of boundary stones.
-        for(int J=-2;J<=2;J++){
-            FVector Axis=Radial(A+J*Turn/(Spans*5)),Side=Z^Axis;
-            Stone.Block(Axis*12015-Z*3,Axis*14,Side*57,Z*(4+R()*2));
-            for(int K=0;K<12;K++){
-                if(I%5==0 && abs(J)<=1)continue;
-                float Radius=12300+K*74;
-                Steps.Block(Axis*Radius+Z*(K*23-2),Axis*37,Side*(.0048*Radius),Z*(15+K*23));
-                Stone.Block(Axis*(Radius-4)+Z*(K*46+15),Axis*40,Side*(.0048*Radius),Z*5);
-            }
-        }
-        bool Broken=I%23==3||I%23==4||I%23==12||I%23==17;
-        for(int Level=0;Level<2;Level++){
-            if(Level==1 && (Broken||I==2||I==5||I==11||I==16||I==18))continue;
-            float Base=Level*586+445;
-            float Tower=Broken?180+R()*180:396;
-            Box(Steps,1940,0,Base-12,212,171,Tower);
-            for(int Sign:{-1,1}){
-                float Lateral=Sign*57;
-                Box(Stone,1814,Lateral,Base,90,77,48);
-                for(int J=0;J<8 && J*41+48<Tower;J++){
-                    FVector P=X*13214+Y*Lateral+Z*(Base+48+J*41);
-                    for(int K=0;K<24;K++){
-                        auto P0=Radial(K*Turn/24)*(31.-J*.54);
-                        auto P1=Radial((K+1)*Turn/24)*(31.-J*.54);
-                        Stone.Face(P+P0,P+P1,P+P1+Z*40.6,P+P0+Z*40.6);
-                    }
-                }
-            }
-            Box(Stone,1900,0,Base+Tower-12,296,194,25);
-            if(Broken)break;
-            Box(Stone,1910,0,Base+Tower+13,313,212,12);
-            int Next=(I+1)%Spans;
-            if(Next%23==3||Next%23==4||Next%23==12||Next%23==17 ||
-               (Level==1 && (Next==2||Next==5||Next==11||Next==16||Next==18))){
-                Box(Stone,1910,0,Base+421,303,201,32);
-                break;
-            }
-            // Radial voussoirs in the span between this pier and the next.
-            FVector D=Radial(A+Turn/(2*Spans)),Across=Z^D;
-            FVector Center=D*13316+Z*(Base+360);
-            for(int K=0;K<19;K++){
-                float T=(K+.5f)*UE_PI/19;
-                FVector Out=Across*cosf(T)+Z*sinf(T),Tangent=D^Out;
-                float Thickness=K==9?44:30;
-                Stone.Block(Center+Out*241,D*(K==9?136:117),Out*Thickness,Tangent*20.8);
-            }
-            if(Level==0 || I%3){
-                Box(Steps,1930,0,Base+417,209,242,171);
-                Box(Steps,1930,0,Base+514,209,609,74);
-                Box(Stone,1910,0,Base+573,251,617,18);
-            }
-        }
-    }
-    Steps.Build(Stage,TEXT("Surfaces/M_Brick")); Stone.Build(Stage,TEXT("Surfaces/M_Stone"));
-    for(int I=0;I<88;I++){
-        float A=R()*Turn;
-        float H=3800+R()*8600;
-        Plant(I%3?TEXT("BluffB"):TEXT("BasaltA"),Radial(A)*(16500+R()*24000)-Z*(H*.31),7100+R()*10000,H,A+R()*2);
-    }
-    for(int I=0;I<400;I++){
-        float A=R()*Turn;
-        Plant(I%2?TEXT("Pine1"):TEXT("Pine2"),Radial(A)*(13800+R()*5100)-Z*75,380+R()*560,1400+R()*2050,A);
-    }
-    for(int I=0;I<460;I++){
-        float A=R()*Turn,Size=25+R()*180;
-        FVector P=Radial(A)*(12100+R()*420);
-        if(I%4==0)Plant(TEXT("Granite"),P-Z*30,Size*1.7,Size,A);
-        for(int J=0;J<8;J++){
-            FVector Q=P+Radial(Turn*R())*(R()*145)-Z*5;
-            float L=20+R()*64;
-            Plant(J%4?(J%2?TEXT("Dune2"):TEXT("Sedge1")):TEXT("Fern1"),Q,L*1.35,L*.83,Turn*R());
-        }
-    }
+    // Keep the skyline above the Roman galleries clear. Nothing should pierce
+    // the arcade openings, or place woodland vegetation on the fighting floor.
     for(int I=0;I<3200;I++){
         float A=R()*Turn,L=2+R()*R()*13;
         FVector P=Radial(A)*(300+sqrtf(R())*11700);
         Plant(I%2?TEXT("Fieldstone1"):TEXT("Fieldstone2"),P-Z*(L*.2),L,L*.36,R()*Turn);
     }
-    // Torn earth and grass clumps are kept below the blade. The central lanes
-    // remain open from one end of the course to the other.
-    for(int I=0;I<940;I++){
-        FVector A=Radial(Turn*R());
-        FVector P=A*(450+sqrtf(R())*11300);
-        float Width=R()*180+55;
-        for(int J=0;J<7;J++){
-            FVector Q=P+Radial(Turn*R())*(R()*Width)-Z*5;
-            float H=12+R()*R()*29;
-            Plant(J%2?TEXT("Dune1"):TEXT("Rush1"),Q,H*2.8,H,Turn*R());
-        }
-        if(I%4==1)Plant(TEXT("Fieldstone3"),P-Z*5,58,14,R()*Turn);
-    }
     for(auto& Pair:Sets)Pair.Value->RegisterComponent();
     NewObject<USkyAtmosphereComponent>(Stage)->RegisterComponent();
     auto* Sun=NewObject<UDirectionalLightComponent>(Stage);
     Sun->SetMobility(EComponentMobility::Movable);
-    Sun->SetWorldRotation(FRotator(-23,133,0));
-    Sun->SetLightColor(FLinearColor(1,.83f,.66f));
-    Sun->SetIntensity(11.5f);
+    Sun->SetWorldRotation(FRotator(-31,133,0));
+    Sun->SetLightColor(FLinearColor(1,.824f,.662f));
+    Sun->SetIntensity(10.2f);
     Sun->SetAtmosphereSunLight(true);
-    Sun->SetLightSourceAngle(1.2f);
+    Sun->SetLightSourceAngle(1.45f);
     Sun->SetVolumetricScatteringIntensity(1.5f);
     Sun->RegisterComponent();
     auto* Sky=NewObject<USkyLightComponent>(Stage);
     Sky->SetMobility(EComponentMobility::Movable);
     Sky->SetRealTimeCapture(true);
-    Sky->SetIntensity(2.7f);
+    Sky->SetIntensity(1.8f);
     Sky->RegisterComponent();
     auto* Bounce=NewObject<UDirectionalLightComponent>(Stage);
     Bounce->SetMobility(EComponentMobility::Movable);
     Bounce->SetWorldRotation(FRotator(-22,-26,0));
-    Bounce->SetLightColor(FLinearColor(.58f,.76f,1));
+    Bounce->SetLightColor(FLinearColor(.66f,.81f,1));
     Bounce->SetCastShadows(false);
-    Bounce->SetIntensity(2.75f);
+    Bounce->SetIntensity(3.06f);
     Bounce->SetVolumetricScatteringIntensity(.07f);
     Bounce->RegisterComponent();
     auto* Mist=NewObject<UExponentialHeightFogComponent>(Stage);
-    Mist->SetFogDensity(.018f);
+    Mist->SetFogDensity(.012f);
     Mist->SetFogHeightFalloff(.25f);
     Mist->SetStartDistance(1100);
     Mist->SetVolumetricFog(true);
@@ -203,3 +178,4 @@ static void BuildForum(AActor* Stage){
     Mist->SetFogInscatteringColor(FLinearColor(.18f,.245f,.315f));
     Mist->RegisterComponent();
 }
+#endif // BBAEBIUS_COURSE_TEST

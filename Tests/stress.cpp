@@ -14,7 +14,7 @@ for(int mode=0;mode<2;mode++)for(int hz=30;hz<=120;hz*=2){
                 if(g.a.target!=Head && !(g.prev&Aim))buttons|=Aim;
                 if((g.b.p-g.a.p).len()>1.7f)buttons|=Forward;
                 if(g.a.freeToAct()&&!g.a.cool)buttons|=Light;
-            }else if(g.phase==Reward&&g.wait>.9f)buttons|=One;
+            }else if(g.phase==Reward&&g.wait>.9f)buttons|=One|ContinueRun;
             else if(g.phase==Defeat||g.phase==Champion)break;
             g.tick(1.f/hz,buttons);
             assert(g.a.p.len()<=10.001f&&g.b.p.len()<=10.001f);

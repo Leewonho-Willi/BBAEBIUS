@@ -2,6 +2,7 @@
 #undef NDEBUG
 #endif
 #include <cassert>
+#include <initializer_list>
 #include <cstdio>
 #include "../Source/BBAEBIUS/FolioControls.h"
 
@@ -57,19 +58,18 @@ int main(){
     assert(!Story::hit(0,0,0,0));
     assert(!Story::hit(139,436,1440,810));
     assert(!Story::hit(340,562,1440,810));
-    assert(hit(Page::Front,224,512,1440,810)==Link::Level);
-    assert(hit(Page::Front,974,1456,2880,1620)==Link::Help);
-    assert(hit(Page::Front,1341,753,1440,810)==Link::Exit);
+    assert(hit(Page::Front,224,512,1440,810)==Link::InfiniteMode);
+    assert(hit(Page::Front,974,1456,2880,1620)==Link::NoneHere);
+    assert(hit(Page::Front,340,687,1440,810)==Link::Exit);
     assert(hit(Page::Pause,859,621,1440,810)==Link::Home);
     assert(hit(Page::Confirm,593,465,1440,810)==Link::Resume);
     assert(hit(Page::Confirm,850,465,1440,810)==Link::Cancel);
-    for(int i=0;i<3;++i){
-        Area a=prize(i);
-        assert(hit(Page::Prize,440+a.x*4/3,a.y*4/3,2800,1080)==awards[i]);
+    for(auto a:{Folio::Endless,Folio::Restart,Folio::NewGame}){
         assert(hit(Page::Outside,a.x,a.y,1440,810)==Link::NoneHere);
     }
+    assert(hit(Page::Crown,440+Folio::Endless.x*4/3,760,2800,1080)==Link::Resume);
+    assert(hit(Page::Crown,440+Folio::Restart.x*4/3,760,2800,1080)==Link::Again);
     assert(hit(Page::Defeat,720,570,1440,810)==Link::Again);
-    assert(hit(Page::Prize,720,0,0,0)==Link::NoneHere);
     for(int hz=24;hz<=144;hz+=6)
         for(int reason=0;reason<5;reason++)playback(hz,reason);
     puts("Story input, fades, completion, skip, failure, stalls and replay OK (24-144 Hz).");

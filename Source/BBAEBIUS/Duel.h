@@ -1,6 +1,9 @@
 #pragma once
 #include <math.h>
 #include "../Studio/Prologue/Entry.h"
+#include "ArenaRun.h"
+#include "Armorer.h"
+#include "ReadOpponent.h"
 
 namespace Sand {
 constexpr float Tau = 6.283185307f;
@@ -25,11 +28,12 @@ struct Dice {
     float roll(){seed=1664525u*seed+1013904223u;return (seed>>8)*(1.f/16777216);}
 };
 enum Zone { Chest, Arm, Leg, Head };
+#include "Contact.h"
 enum Move { Slash, Thrust, Swing, Smash, Bash, Trip, Net };
 constexpr int FinalRound=5;
 enum Phase { Fight, Reward, Defeat, Champion };
 enum Button { Forward=1, Back=2, Left=4, Right=8, Light=16, Heavy=32, Guard=64,
-    Dodge=128, Aim=256, One=512, Two=1024, Three=2048, Restart=4096, Shove=8192, Focus=16384, TurnLeft=32768, TurnRight=65536, ContinueRun=131072, Creep=262144, Ride=524288 };
+    Dodge=128, Aim=256, One=512, Two=1024, Three=2048, Restart=4096, Shove=8192, Focus=16384, TurnLeft=32768, TurnRight=65536, ContinueRun=131072, Creep=262144, Ride=524288, CycleRival=1048576, Four=2097152 };
 enum Sound { StepDust=1, Clash=2, Hit=4, Roar=8, Gasp=16, Whoosh=32 };
 struct Rule {int hp,guard;float duration;};
 constexpr Rule Rules[7][3]={
@@ -40,6 +44,16 @@ struct Career {int bouts,wins;float skill;};
 constexpr Career opponents[5]={{0,0,.13f},{3,3,.31f},{13,0,.72f},{14,14,.87f},{34,21,.97f}};
 #include "Response.h"
 struct Fighter {
+    School school=School::Open;
+    int rank=0,slot=0;
+    Throw throwing=Throw::None;
+    float throwWait=0;
+    bool finisher=false;
+    // One arm can lose its grip without changing the skeleton or detaching
+    // equipment. A right-side graze must not finish a left-arm cut.
+    float shieldDelay=0,armPain=0,hitAge=10,rightArmInjury=0;
+    int lastSide=-1;
+    bool canBlock()const{return usesShield(school)&&!severed&&shieldDelay<=0&&hp>0;}
     Trauma trauma;
     bool prone()const{return ankle||bothLegsLost||(legLost&&!hop);}
     bool crawling()const{return prone()&&grounded&&skill>=.6f&&hp>0&&breath>0&&!trauma.falling();}
@@ -70,15 +84,20 @@ struct Fighter {
     bool headLost=false,legLost=false,bothLegsLost=false,mounted=false;
     float remainingLegInjury=0;
     float recoil=0,parry=0;
-    int lastZone=Chest;
+    int lastZone=Chest,bleedingZone=Chest;
     V push;
     void interrupt(){
         held=0;charging=swing=dodge=0;block=false;
+        throwing=Throw::None;finisher=false;parry=0;
     }
     int target=Chest,move=Slash,weapon=0,held=0;
     bool block=false,severed=false;
     int guardZone=Chest;
     void decay(float dt){
+        throwWait=fmaxf(0,throwWait-dt);
+        hitAge=fminf(10,hitAge+dt);
+        shieldDelay=fmaxf(0,shieldDelay-dt);
+        armPain=fmaxf(0,armPain-dt*.39f);
         float* timers[]={&stun,&broken,&slow,&winded,&locked,&root,&knock,&flash,&dodge,&cool,&recoil,&parry};
         for(float* t:timers)*t=cap(*t-dt,0,99);
         if(bleed>0){
@@ -99,29 +118,42 @@ struct Fighter {
         if(lung>0){
             breath=cap(breath-dt*lung,0,100);
             if(breath<=0)finish(Condition::Incapacitated);
-        }else if(!held && !swing && !dodge)breath=cap(breath+dt*18,0,100);
+        }else if(hp>0&&!held&&!swing&&!dodge){
+            const float rate=!mounted&&speed>4.2f?-6.f:block?7.f:18.f;
+            breath=cap(breath+dt*rate,0,100);
+        }
         if(!block && !broken && !winded)guard=cap(guard+dt*12,0,100);
     }
     bool freeToAct()const{return (!prone()||crawling()) && hp>0 && !stun && !broken && !swing && !dodge && !knock;}
-    float reach()const{return (prone()?-.34f:0.f)+(mounted?1.03f:0.f)+(move==Bash?1.48f:move==Thrust?2.35f:2.06f)+force*.24f;}
+    float reach()const{return (prone()?-.34f:0.f)+(mounted?1.03f:0.f)+(move==Bash?1.48f:(move==Thrust?2.35f:2.06f)+weaponLength(school))+force*.24f;}
+    float exhaustion()const{return cap((28.f-breath)/28.f);}
     float progress()const{return swing>0?1-swing/(wind+.38f):0;}
     void start(int action,float charge,bool npc){
+        finisher=false;throwing=Throw::None;
         move=action; force=charge; held=0; charging=0; block=false;
         wind=(npc?.53f:.145f)+.11f*charge+.13f*trauma.grip+.1f*trauma.dizzy;
         if(prone()){wind+=.12f;target=Leg;}
-        swing=wind+.38f;cool=swing+(npc?.55f:.06f);
+        // Breath is oxygen for an injured lung. Don't subtract a second
+        // exertion cost from that countdown. A tired combatant can still swing.
+        const float tired=exhaustion();
+        if(!lung&&hp>0){
+            const float cost=(action==Smash?19.f:action==Swing?14.f:action==Bash?12.f:9.f)+cap(charge)*9.f;
+            breath=fmaxf(0,breath-cost);
+        }
+        wind+=.17f*tired;
+        swing=wind+.38f;cool=swing+(npc?.55f:.06f)+.22f*tired;
     }
     // Fictional, normalized gameplay depth. Not a medical model.
-    float receive(int action,int zone,float strength,float charge,bool frontal=true){
+    float receive(int action,int zone,float strength,float charge,bool frontal=true,int side=-1,bool foot=false){
         if(dodge>.08f || hp<=0)return -1;
-        if(zone==Arm && severed)zone=Chest;
+        if(zone==Arm && severed && side!=1)zone=Chest;
         if(zone==Leg && bothLegsLost)zone=Chest;
-        bool guarded=frontal && block && !broken;
+        bool guarded=frontal && block && canBlock() && !broken;
         auto rule=Rules[action][guarded?0:broken>0?2:1];
         if(guarded){
             recoil=.18f;
             if(parry>0){parry=0;guard=cap(guard+12,0,100);return 0;}
-            guard=fmaxf(0,guard-rule.guard*strength*(1+charge*1.8f)*(1+.42f*trauma.grip));
+            guard=fmaxf(0,guard-rule.guard*strength*(1+charge*1.8f)*(1+.42f*trauma.grip)*blockCost(school));
             if(!guard){broken=1.5f;block=false;}
             return 0;
         }
@@ -130,8 +162,19 @@ struct Fighter {
         hp=fmaxf(0,hp-damage);
         if(action==Net){root=rule.duration;return depth;}
         if(zone==Leg && legLost)remainingLegInjury+=depth;
+        else if(zone==Arm&&side==1)rightArmInjury+=depth;
         else injury[zone]+=depth;
-        lastZone=zone;
+        lastZone=zone;lastSide=side;hitAge=0;
+        if(zone==Arm&&side!=1){
+            const float sharp=action==Slash||action==Thrust?1.f:.72f;
+            const float weakness=cap((.83f*depth+.17f*injury[Arm]-.30f)*1.55f)*sharp;
+            armPain=fmaxf(armPain,weakness);
+            if(weakness>.47f){
+                shieldDelay=fmaxf(shieldDelay,.20f+.71f*weakness);
+                block=false;parry=recoil=0;
+                if(move==Bash&&swing)interrupt();
+            }
+        }
         flash=.19f;
         switch(action){
             case Slash: winded=rule.duration;break;
@@ -162,16 +205,17 @@ struct Fighter {
         if(action==Slash && depth>.70f && zone==Head && injury[Head]>=2.25f){
             headLost=true;finish(Condition::Immediate);
         }
-        if(!ankle && action==Slash && depth>.70f && zone==Leg && legLost && remainingLegInjury>=1.55f){
+        if(!foot && !ankle && action==Slash && depth>.70f && zone==Leg && legLost && remainingLegInjury>=1.55f){
             bothLegsLost=true;hop=0;bleed=fmaxf(8,bleed);
             trauma.record(InjuryKind::Amputation,Leg);topple(1);
-        }else if(!ankle && action==Slash && depth>.70f && zone==Leg && injury[Leg]>=1.55f && !legLost){
+        }else if(!foot && side!=1 && !ankle && action==Slash && depth>.70f && zone==Leg && injury[Leg]>=1.55f && !legLost){
             legLost=true;hop=2.25f;dodge=0;trauma.record(InjuryKind::Amputation,Leg);
             bleed=fmaxf(bleed,5.f);
         }
-        if(zone==Arm && action==Slash && depth>.70f && injury[Arm]>=1.55f && !severed){
-            severed=true;bleed=8;block=false;trauma.record(InjuryKind::Amputation,Arm);
+        if(side!=1 && zone==Arm && action==Slash && depth>.70f && injury[Arm]>=1.55f && !severed){
+            severed=true;bleed=8;block=false;armPain=shieldDelay=0;trauma.record(InjuryKind::Amputation,Arm);
         }else if(action==Slash && depth>.56f)bleed=fminf(11,bleed+.65f);
+        if(action==Slash&&depth>.56f)bleedingZone=zone;
         if(zone==Chest && action==Thrust && depth>.67f)lung=fmaxf(lung,6+depth*3);
         if(zone==Leg)slow=fmaxf(slow,1+depth*3);
         if(zone==Head && depth>.73f)stun=fmaxf(stun,.48f);
@@ -193,10 +237,10 @@ struct Relic {
         if(slot==4)side=side*(-1);
         if(slot==2)p=p+axis*.09f;
         else p=p-side*(slot==1||slot==4?.18f:.43f)+axis*(slot==3?.48f:.15f);
-        p.z=height;
+        p.z=owner.p.z+height;
         v=impulse*(slot==3?1.24f:1.82f)-side*(slot==2?.34f:slot==0?.5f:1.3f)+Up*.71f;
         spin=slot==3?6.5f:10.4f;
-        floor=slot==3?.066f:slot==2?.156f:.103f;
+        floor=owner.p.z+(slot==3?.066f:slot==2?.156f:.103f);
     }
     bool step(float dt){
         if(!active||(!spin&&!v.z&&v.len()<.01f))return false;
@@ -211,7 +255,13 @@ struct Relic {
         return bounce;
     }
 };
-struct Particle {V p,v;float life=0,size=0;int type=0;};
+struct Particle {
+    V p,v;float life=0,size=0;int type=0;
+    int dripOwner=0; // One-shot socket alignment in the rendering layer.
+    int hitOwner=0,hitZone=Chest;
+    bool rightSide=false;
+};
+#include "ImpactLook.inl"
 struct Climate {
     Dice random;
     enum Sky{Clear,Storm,Winter};
@@ -219,20 +269,22 @@ struct Climate {
     float rain=0,snow=0,water=0,ice=0,next=20,bolt=0,thunder=0;
     V impact;
     int struck=0;
+    bool freshBolt=false;
     void season(int level){
         sky=forced>=0?forced:level%5==3?Winter:level%5==2||level%5==0?Storm:Clear;
         rain=sky==Storm?.68f:0; snow=sky==Winter?.62f:0;
         water=rain*.65f;ice=snow*.72f;next=14+random.roll()*12;
-        bolt=thunder=0;struck=0;
+        bolt=thunder=0;struck=0;freshBolt=false;
     }
+    float traction()const{return cap(1-.45f*water-.72f*ice,.19f,1.f);}
     void flash(Fighter& a,Fighter& b,V point){
-        impact=point;bolt=.37f;thunder=.64f;
+        impact=point;bolt=.37f;thunder=.64f;struck=0;freshBolt=true;
         Fighter* f[]={&a,&b};
         for(int i=0;i<2;i++){
             if((f[i]->p-point).len()<1.25f && f[i]->hp>0){
                 f[i]->hp=fmaxf(0,f[i]->hp-39);
                 f[i]->stun=1.4f;f[i]->flash=.19f;f[i]->interrupt();
-                f[i]->lastZone=Chest;struck=i+1;
+                f[i]->lastZone=Chest;struck|=1<<i;
                 f[i]->push=(f[i]->p-point).unit();
                 if(f[i]->hp)f[i]->topple(.76f);
                 else f[i]->finish(Condition::Incapacitated);
@@ -260,48 +312,60 @@ struct Climate {
     }
 };
 struct Game {
+#include "ArenaTactics.inl"
     Climate climate;
     V drift;
     ArenaStory::Entry entry;
     bool requestEntry=false;
     Fighter a,b;
     Dice rng;
+    Armorer purse;
     int level=1,phase=Fight,prev=0,sounds=0,count=0,upgrades[3]={};
-    // One bit per fighter. Preserve both actors' events through all physics
-    // substeps, including a final hit that interrupts the attack animation.
-    int steps=0,rightStep=0,swishes=0,contacts=0,blocks=0,deflections=0;
-    float strikeSpeed[2]={};
-    void clearSounds(){
-        sounds=steps=rightStep=swishes=contacts=blocks=deflections=0;
-        strikeSpeed[0]=strikeSpeed[1]=0;
-    }
     float time=0,wait=0,think=0,cheer=0,shake=0,impact=0,orbit=1,frame=0;
     float yaw=0,elevation=0,elapsed=0,perfect=0;
     int hits=0,parries=0;
+    unsigned boutId=0,hurtHero=0,hurtRival=0,roundParries=0;
+    Dice effects;
+    ImpactLook lastContact;
+    // Accumulate transient events over all substeps. Bits 0/1 identify
+    // Minwoo and the current opponent for the team's spatial mixer.
+    int steps=0,rightStep=0,swishes=0,contacts=0,blocks=0,deflections=0;
+    float strikeSpeed[2]={};
+    void clearAudioEvents(){
+        sounds=steps=rightStep=swishes=contacts=blocks=deflections=0;
+    }
+    int voiceBit(const Fighter& f)const{return &f==&a?1:&f==&b?2:0;}
+    void contact(const Fighter& victim){
+        if(&victim==&a||(card.teams()&&victim.slot>=5))++hurtHero;
+        else ++hurtRival;
+        rememberImpact(victim);
+    }
     bool endless=false,veteran=false;
     int exposed=-1,pendingAttack=0;
     float bufferTime=0;
     float readCooldown=0,countered=0,opening=0;
     bool reading()const{
-        return veteran && b.freeToAct() && !b.severed && readCooldown<=0 &&
+        return veteran && b.freeToAct() && b.canBlock() && readCooldown<=0 &&
                b.guard>=15 && exposed==a.target && a.move!=Bash &&
                a.swing>.38f && a.swing<.51f && (a.p-b.p).len()<=a.reach()+.14f;
     }
     int wins()const{return level-1+(phase==Champion||phase==Reward);}
-    int style()const{return (level-1)%FinalRound;}
+    int style()const{return card.ranked()?card.stage-1:(level-1)%FinalRound;}
     void restart(){
-        level=1;endless=false;elapsed=0;hits=parries=0;
+        level=1;endless=series==Series::Infinite;elapsed=0;hits=parries=0;
+        purse={};
         for(auto& n:upgrades)n=0;
         round();
     }
     bool playerView=false,firstView=false,freeLook=false;
     bool focused=false,field=false;
     V travel;
+    const V* posts=nullptr; // Owned by the level. XY is base, Z is height.
     float dashBuild=0,engage=0,roundTime=0;
     float distance()const{return (b.p-a.p).len();}
     static constexpr float FieldRadius=120, Gallop=16.27f;
     float radius()const{return field?FieldRadius:10.f;}
-    bool horseUnlocked()const{return field&&level>=4;}
+    bool horseUnlocked()const{return field&&(card.ranked()?card.mounted():level>=4);}
     float mountDelay=0;
     V parked;
     float horseYaw=0;
@@ -325,6 +389,11 @@ struct Game {
     Particle dust[360];
     Relic debris[10];
     void detach(const Fighter& f,V impulse){
+        if(card.teams() && &f!=&a){
+            Relic& shield=shieldFor(f);
+            if(f.severed&&!shield.active)shield.drop(f,3,impulse);
+            return;
+        }
         int base=&f==&a?0:4;
         auto& rightLeg=debris[base==0?8:9];
         if(f.bothLegsLost&&!rightLeg.active)rightLeg.drop(f,4,impulse);
@@ -336,8 +405,9 @@ struct Game {
     }
     Game(){round();}
     void round(){
-        clearSounds();
-        entry.reset(requestEntry&&playerView&&field&&level==1&&!endless);
+        ++boutId;hurtHero=hurtRival=roundParries=0;lastContact={};
+        card=fixture(series,level);
+        entry.reset(series==Series::Classic&&requestEntry&&playerView&&field&&level==1&&!endless);
         a=Fighter{}; b=Fighter{};
         yaw=elevation=0;focused=false;
         a.p={-1.65f,0,0}; b.p={1.65f,0,0}; a.face={1,0,0};b.face={-1,0,0};
@@ -348,7 +418,7 @@ struct Game {
             constexpr float bearings[]={0,-.97f,.68f,2.08f,-.31f};
             yaw=bearings[style()];
             a.face=dir(yaw);b.face=a.face*(-1);
-            a.p=a.face*(-approach(style())*.59f); b.p=a.p+a.face*approach(style());
+            a.p=a.face*(-approach(style())*.5f); b.p=a.p+a.face*approach(style());
             if(entry.enabled){
                 a.p={ArenaStory::Entry::Start,0,0};
                 b.p=a.p+a.face*approach(0);
@@ -358,6 +428,7 @@ struct Game {
         if(field){
             a.skill=.71f;b.skill=opponents[style()].skill;
         }
+        a.weapon=purse.mace?1:0;
         a.power=1+.19f*upgrades[0];a.armor=cap(.1f*upgrades[1],0,.58f);
         a.maxHp=a.hp=100+upgrades[2]*22.f;
         if(upgrades[1]>6){a.hp+=12.f*(upgrades[1]-6);a.maxHp=a.hp;}
@@ -370,8 +441,9 @@ struct Game {
             think=.52f;
         }b.armor=cap(.025f*(level-1),0,.3f);
         phase=Fight;wait=0;think=.7f;shake=0;cheer=0;impact=0;
-        for(auto& p:dust)p.life=0;
+        for(auto& p:dust)p={};
         for(auto& item:debris)item={};
+        prepareCard();
     }
     void burst(V pos,int type,int n){
         for(int i=0;i<n;i++){
@@ -385,9 +457,29 @@ struct Game {
         if(victim.hp<=0||victim.ankle||victim.legLost||victim.dodge>.08f)return;
         victim.push=(victim.p-source.p).unit();
         victim.receive(Slash,Leg,source.power,.27f,false);
-        victim.loseFoot(right);
+        victim.loseFoot(right);contact(victim);
         sounds|=Gasp|Hit;shake=.16f;
         burst(victim.p+Up*.12f,1,12);
+    }
+    #include "FallingContact.inl"
+    void dripFrom(Fighter& f,float dt){
+        if(!f.bleed||!f.hp)return;
+        f.drip-=dt;
+        if(f.drip>0)return;
+        f.drip+=.24f-.12f*cap(f.bleed*.125f);
+        auto emit=[&](int zone,bool right=false){
+            const float side=right?1.f:-1.f;
+            V p=f.p+f.face*.18f+Up*1.25f;
+            if(zone==Arm)p=f.p-f.face.right()*.31f+Up*1.28f;
+            else if(zone==Leg)p=f.p+f.face.right()*(side*.14f)+Up*.59f;
+            else if(zone==Head)p=p+Up*.42f;
+            auto& drop=dust[(count++)%360];
+            drop={p,dir(effects.roll()*Tau)*.12f-Up*.18f,.75f,.017f,1,&f==&a?1:2+f.slot,0,zone,right};
+        };
+        if(f.severed)emit(Arm);
+        if(f.legLost||(f.ankle&&!f.rightFoot))emit(Leg);
+        if(f.bothLegsLost||(f.ankle&&f.rightFoot))emit(Leg,true);
+        if(!f.severed&&!f.legLost&&!f.ankle&&!f.bothLegsLost)emit(f.bleedingZone);
     }
     void strike(Fighter& f,Fighter& t,float dt){
         if(f.swing<=0||!f.hp||!t.hp)return;
@@ -395,34 +487,32 @@ struct Game {
         f.swing=fmaxf(0,f.swing-dt);
         if(old>.38f && f.swing<=.38f){
             sounds|=Whoosh;
-            swishes|=(&f==&a?1:2);
+            swishes|=voiceBit(f);
+            if(&f==&b&&f.throwing!=Throw::None){castMissile(f,t);return;}
             V line=t.p-f.p;
-            if(line.len()>f.reach())return;
+            if(line.len()>f.reach()){observeMelee(f,t,-1.f);return;}
             V toward=line.unit();
-            if(dot(toward,f.face)<(f.move==Thrust?.74f:.39f))return;
+            if(dot(toward,f.face)<(f.move==Thrust?.74f:.39f)){observeMelee(f,t,-1.f);return;}
             bool frontal=dot(t.face,toward)<-.25f;
             bool timed=t.parry>0 && t.block && frontal;
-            int zone=(f.target==Arm && t.severed)?Chest:f.target;
+            int zone=((f.target==Arm&&t.severed)||(f.target==Leg&&t.bothLegsLost))?Chest:f.target;
+            const bool separated=zone==Arm?t.severed:zone==Leg?t.legLost||t.ankle:t.headLost;
             bool rightLeg=zone==Leg && t.legLost;
-            if(t.dodge>.08f)return;
+            if(t.dodge>.08f){observeMelee(f,t,-1.f,true);return;}
             t.push=toward;
             t.trauma.transfer(toward,f.face,f.stride*f.speed,t.stride*t.speed,f.force,f.move==Smash||f.move==Swing);
             float d=t.receive(f.move,zone,f.power,f.force,frontal);
+            observeMelee(f,t,d,timed);
+            if(d>0&&f.finisher&&t.hp>0&&!t.trauma.falling())t.topple(.96f);
             if(field && zone==Leg && f.move==Slash && d>.68f && !t.legLost && !t.ankle &&
                 (f.ankle || f.force>.92f))t.loseFoot(dot(t.face.right(),toward)<0);
             if(d<0)return;
-            // Contact is heard at the struck fighter, not the sword hand.
-            int index=&t==&a?0:1;
-            contacts|=1<<index;
-            strikeSpeed[index]=10.f*t.trauma.kick;
-            if(d==0)blocks|=1<<index;
-            if(timed&&d==0)deflections|=1<<index;
             detach(t,toward*((.7f+.7f*f.force)*t.trauma.kick));
             if(d>0 && t.trauma.descending())t.trauma.impulse=t.trauma.impulse*t.trauma.kick;
             if(timed && d==0){
                 f.interrupt();f.stun=.84f;f.cool=.9f;
-                if(&t==&a){perfect=.78f;parries++;opening=1.4f;}
-                else{countered=.88f;think=.08f;b.cool=0;}
+                if(&t==&a){perfect=.78f;parries++;roundParries++;opening=1.4f;}
+                else if(&t==&b){countered=.88f;think=.08f;b.cool=0;}
             }
             if(d>0 && &f==&a){
                 hits++;
@@ -430,12 +520,41 @@ struct Game {
                 opening=0;
             }
             sounds|=d>0?Hit:Clash;
+            const int struck=voiceBit(t);
+            contacts|=struck;
+            if(!d)blocks|=struck;
+            if(!d&&timed)deflections|=struck;
+            if(struck)strikeSpeed[struck-1]=5.f+6.f*cap(f.force)+f.speed;
             if(t.lung>0)sounds|=Gasp;
             shake=.13f+d*.13f;cheer=.6f+d;impact=d;
             V hit=t.p-toward*.19f+Up*(zone==Head?1.74f:zone==Leg?.61f:1.28f);
             if(zone==Arm)hit=hit-t.face.right()*.3f;
             if(zone==Leg)hit=hit+t.face.right()*(rightLeg?.14f:-.14f);
-            burst(hit,d>0?1:2,27);burst(t.p,0,18);
+            if(d>0)contact(t);
+            const bool now=zone==Arm?t.severed:zone==Leg?t.legLost||t.ankle:t.headLost;
+            lastContact=impactLook(f.move,zone,d,(!separated&&now)||
+                (zone==Leg&&rightLeg&&t.bothLegsLost),t.injury[zone]);
+            // Keep the classic seed sequence independent of visual density.
+            const int first=count;
+            burst(hit,d==0?2:lastContact.drops?1:0,27);
+            // Reposition this burst once, after animation. Nearby duels and
+            // debris sparks must keep their own impact points across frames.
+            const int owner=&t==&a?1:card.teams()?2+t.slot:2;
+            if(!d){
+                for(int j=0;j<27;++j)dust[(first+j)%360].hitOwner=owner;
+            }else{
+                for(int j=0;j<27;j++){
+                    auto& particle=dust[(first+j)%360];
+                    if(j>=(lastContact.drops?lastContact.drops:7)){particle.life=0;continue;}
+                    if(!lastContact.drops)continue;
+                    particle.hitOwner=owner;particle.hitZone=zone;
+                    particle.rightSide=zone==Leg&&(rightLeg||(t.ankle&&t.rightFoot));
+                    particle.v=particle.v*lastContact.scatter+
+                        (toward*.58f+f.face.right()*(f.move==Slash?.75f:.12f))*d;
+                    particle.size*=lastContact.scale;
+                }
+            }
+            burst(t.p,0,18);
         }
     }
     void walk(Fighter& f,V v,float dt){
@@ -466,11 +585,10 @@ struct Game {
         float old=f.step;
         f.step+=dt*f.speed*3.45f;
         if(int(old*2/Tau)!=int(f.step*2/Tau)){
-            int footMask=&f==&a?1:2;
-            steps|=footMask;
-            if(int(f.step*2/Tau)&1)rightStep|=footMask;
-            else rightStep&=~footMask;
             burst(f.p,0,f.dodge?20:7);sounds|=StepDust;
+            const int walker=voiceBit(f);
+            steps|=walker;
+            if(int(f.step*2/Tau)&1)rightStep|=walker;
         }
     }
     void update(float dt,int keys){
@@ -478,7 +596,7 @@ struct Game {
         shake=fmaxf(0,shake-dt);cheer=fmaxf(0,cheer-dt);
         for(auto& p:dust)if(p.life>0){
             p.life-=dt;p.v.z-=dt*(p.type?10.f:5.f);p.p=p.p+p.v*dt;
-            if(p.p.z<0)p.life=0;
+            if(p.p.z<(card.bridge()?DeckZ:0))p.life=0;
         }
         for(int i=0;i<10;i++){
             if(debris[i].step(dt)){
@@ -494,13 +612,30 @@ struct Game {
             if(!b.hp)b.fall=cap(wait*1.38f);
             if(wait<.85f)return;
             if(phase==Champion && (tap&ContinueRun)){
+                if(series==Series::Story)series=Series::Infinite;
                 endless=true;phase=Reward;
-            }else if(phase==Reward && (tap&(One|Two|Three))){
-                upgrades[(tap&One)?0:(tap&Two)?1:2]++;level++;round();
+            }else if(phase==Reward){
+                purse.denied=fmaxf(0,purse.denied-dt);
+                if(tap&(One|Two|Three|Four)){
+                    purse.selected=(tap&One)?0:(tap&Two)?1:(tap&Three)?2:3;
+                    purse.denied=0;
+                }
+                if(tap&TurnLeft)purse.selected=(purse.selected+3)%4;
+                if(tap&TurnRight)purse.selected=(purse.selected+1)%4;
+                if((tap&ContinueRun)&&purse.buy(boutId,upgrades)){
+                    level++;round();prev=keys;
+                }
             }else if((phase==Defeat||phase==Champion) && (tap&Restart)){
                 restart();
             }
             return;
+        }
+        // Preserve raw button edges in prev. Crossing the gate cannot turn
+        // a press made inside the passage into a charged strike on release.
+        if(entry.holding()){
+            tap&=~(Light|Heavy|Shove);
+            keys&=~(Light|Heavy|Shove);
+            pendingAttack=a.held=0;bufferTime=a.charging=0;
         }
         if(entry.enabled)entry.tick(a.p.x,dt);
         if(!entry.holding()){roundTime+=dt;elapsed+=dt;}
@@ -509,9 +644,21 @@ struct Game {
         countered=fmaxf(0,countered-dt);
         opening=fmaxf(0,opening-dt);
         a.decay(dt);b.decay(dt);
+        if(card.ranked()){
+            handOver=fmaxf(0,handOver-dt);
+            exposedFor=a.block||a.dodge||a.swing||a.knock||a.trauma.falling()?0:exposedFor+dt;
+            teamStep(dt);
+            pickRival((tap&CycleRival)!=0);
+            advanceMissile(dt);
+        }
         if(field){
             climate.update(dt,a,b);
-            if(climate.bolt>.35f&&climate.struck){shake=.36f;sounds|=Gasp|Hit;}
+            if(climate.freshBolt&&climate.struck){
+                shake=.36f;impact=.76f;sounds|=Gasp|Hit;
+                if(climate.struck&1)contact(a);
+                if(climate.struck&2)contact(b);
+            }
+            climate.freshBolt=false;
         }
         if(a.hp && b.hp){
             mountDelay=fmaxf(0,mountDelay-dt);
@@ -549,7 +696,7 @@ struct Game {
             if(a.prone())a.target=Leg;
             if((tap&Aim) && !a.prone() && !a.swing)a.target=(a.target+1)%4;
             if(b.severed && a.target==Arm && !a.swing)a.target=Leg;
-            if((tap&Guard) && a.freeToAct() && !a.severed && !a.held && !a.cool){
+            if((tap&Guard) && a.freeToAct() && a.canBlock() && !a.held && !a.cool){
                 a.parry=.145f;a.cool=.33f;
             }
             if(!(keys&Guard))a.parry=0;
@@ -562,41 +709,47 @@ struct Game {
             if(!bufferTime||a.stun||a.broken||a.knock||(keys&Guard)||(tap&(Dodge|Shove))){
                 pendingAttack=0;
             }
-            a.block=(keys&Guard)&&a.freeToAct()&&!a.severed&&!a.held;
+            a.block=(keys&Guard)&&a.freeToAct()&&a.canBlock()&&!a.held;
             if(a.freeToAct()){
                 if((tap&Dodge)&& !a.mounted && !a.ankle && !a.locked && !a.legLost && a.breath>=14 && !a.root){
                     a.dodge=.32f;a.dashDir=wish.len()?wish:view*(-1);a.breath-=14;
                     a.block=false;a.held=0;a.charging=0;
                 }else if(!a.block && !a.cool){
-                    if((tap&Shove)&&!a.severed)a.start(Bash,0,false);
+                    if((tap&Shove)&&a.canBlock())a.start(Bash,0,false);
                     else{
                         if(!a.held && pendingAttack){
                             a.held=pendingAttack;pendingAttack=0;
                         }
                         if(a.held){
                             a.charging=cap(a.charging+dt*1.4f);
-                            if(!(keys&a.held)||a.charging>=1)a.start((a.held&Light)?Slash:Thrust,a.charging,false);
+                            if(!(keys&a.held)||a.charging>=1){
+                                const int action=a.weapon?((a.held&Light)?Swing:Smash):((a.held&Light)?Slash:Thrust);
+                                a.start(action,a.charging,false);
+                            }
                         }
                     }
                 }
             }
             think-=dt;
             if(!b.freeToAct())b.block=false;
-            if(reading() && !opening){
+            if(!card.ranked() && reading() && !opening){
                 b.block=true;b.parry=.16f;think=.29f;readCooldown=2.35f;
             }
-            if(field&&dist>5){b.block=false;think=.31f;}
-            if(think<=0 && b.freeToAct()){
+            if(field&&dist>5&&!card.ranked()){b.block=false;think=.31f;}
+            if(think<=0 && b.freeToAct() && card.ranked()){
+                orbit=rng.roll()<.5f?1.f:-1.f;
+                choose(b,a,dist,think,true);
+            }else if(think<=0 && b.freeToAct()){
                 orbit=rng.roll()<.5f?1:-1;
                 float chance=style()==2?.44f:style()==3?.16f:.28f;
-                b.block=!b.severed && rng.roll()<chance;
+                b.block=b.canBlock() && rng.roll()<chance;
                 think=.34f+rng.roll()*.43f;
                 if(dist<2.26f && !b.block && b.cool<=0){
                     b.target=int(rng.roll()*4);
                     if(a.severed && b.target==Arm)b.target=Chest;
                     int act=b.weapon?Swing:Slash;
                     if(rng.roll()<.48f)act++;
-                    if(style()==2 && dist<1.65f && !b.severed && rng.roll()<.42f)act=Bash;
+                    if(style()==2 && dist<1.65f && b.canBlock() && rng.roll()<.42f)act=Bash;
                     else if(level>=3 && rng.roll()<.18f)act=Trip;
                     else if(style()==3)act=Thrust;
                     else if(style()==4 && rng.roll()<.6f)act=Smash;
@@ -628,7 +781,7 @@ struct Game {
                 V Change=wish*Pace-travel;
                 float Accel=(wish.len()<.1f||a.swing||dist<3.8f)?32:16;
                 if(a.mounted)Accel=32;
-                Accel*=1-.45f*climate.water-.72f*climate.ice;
+                Accel*=climate.traction();
                 travel=travel+Change.unit()*fminf(Accel*dt,Change.len());
                 if(!a.freeToAct()&&!a.mounted&&!(playerView&&a.swing))travel={};
                 walk(a,travel*(1-.162f*climate.water-.04f*climate.ice),dt);
@@ -636,16 +789,17 @@ struct Game {
                 float Enemy=dist>1.72f?2.12f:dist<1.36f?-1.f:0;
                 if(b.prone())Enemy=dist>1.42f?1.f:0.f;
                 if(dist>6)Enemy=roundTime<1.15f?1.05f:(style()==3?5.62f:4.39f);
+                if(card.ranked())Enemy=pace(b,dist);
                 float Flank=orbit*(style()==3?1.05f:.52f)*(1-Rush)+sinf(roundTime*1.37f)*.57f*Rush;
                 V Want=b.face*Enemy+b.face.right()*Flank;
                 V Delta=Want-drift;
-                drift=drift+Delta.unit()*fminf(Delta.len(),dt*19*(1-.45f*climate.water-.72f*climate.ice));
+                drift=drift+Delta.unit()*fminf(Delta.len(),dt*19*climate.traction());
                 if(entry.holding())drift={};
                 walk(b,drift*(1-.162f*climate.water-.04f*climate.ice),dt);
                 engage=cap(engage+dt*(dist<5?2.3f:-.96f));
             }else{
                 walk(a,wish*3.55f,dt);
-                walk(b,b.face*(dist>1.72f?2.12f:dist<1.36f?-1.f:0)+b.face.right()*(orbit*(style()==3?1.05f:.52f)),dt);
+                walk(b,b.face*(card.ranked()?pace(b,dist):(dist>1.72f?2.12f:dist<1.36f?-1.f:0))+b.face.right()*(orbit*(style()==3?1.05f:.52f)),dt);
             }
             V separation=b.p-a.p;
             float overlap=(a.mounted?1.68f:1.04f)-separation.len();
@@ -654,19 +808,8 @@ struct Game {
                 a.p=a.p-correction;b.p=b.p+correction;
             }
             Fighter* pair[]={&a,&b};for(Fighter* f : pair){
-                if(f->p.len()>radius())f->p=f->p.unit()*radius();
-                if(f->bleed){
-                    f->drip-=dt;
-                    if(f->drip<=0){
-                        f->drip=.12f;
-                        V wound=f->p+f->face*.18f+Up*1.25f;
-                        if(f->severed)wound=f->p-f->face.right()*.31f+Up*1.28f;
-                        else if(f->legLost||f->lastZone==Leg)wound=f->p-f->face.right()*.14f+Up*.59f;
-                        else if(f->lastZone==Head)wound=wound+Up*.42f;
-                        auto& drop=dust[(count++)%360];
-                        drop={wound,dir(rng.roll()*Tau)*.12f-Up*.18f,.75f,.017f,1};
-                    }
-                }
+                limitArena(*f);
+                dripFrom(*f,dt);
                 if(f->lung && int(time*2)!=int((time-dt)*2))sounds|=Gasp;
             }
             if(focused)trackEnemy();
@@ -677,13 +820,28 @@ struct Game {
                 a.mounted=false;parkedHorse=true;travel={};mountDelay=.9f;
             }
         }
+        if(!b.hp)pickRival(false);
         if(!a.hp||!b.hp){
-            phase=a.hp?(level==FinalRound&&!endless?Champion:Reward):Defeat;wait=0;cheer=3;sounds|=Roar;
+            if(a.hp>0)purse.settle(boutId,level,card.teams());
+            phase=a.hp?(finale()?Champion:Reward):Defeat;wait=0;cheer=3;sounds|=Roar;
+            missile={};
+            if(card.teams())for(auto& lane:lanes){lane.ally.interrupt();lane.rival.interrupt();}
             a.interrupt();b.interrupt();a.speed=b.speed=0;
         }
     }
+    // A paid visit has already applied its upgrades. Leaving without an
+    // order consumes this visit but carries every denarius to the next one.
+    bool leaveArmory(){
+        if(phase!=Reward||wait<=.85f||purse.paidBout!=boutId)return false;
+        if(purse.boughtBout!=boutId){
+            purse.selected=3;
+            if(!purse.buy(boutId,upgrades))return false;
+        }
+        ++level;round();prev=0;
+        return true;
+    }
     void tick(float dt,int keys){
-        clearSounds();dt=cap(dt,0,.1f);
+        clearAudioEvents();dt=cap(dt,0,.1f);
         while(dt>0){float step=fminf(dt,1.f/90);update(step,keys);dt-=step;}
     }
 };

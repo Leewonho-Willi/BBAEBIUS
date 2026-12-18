@@ -13,16 +13,8 @@ struct ArenaMix : CloseFoley {
     }
     void trigger(const Game& g,bool title,bool paused,bool transition){
         if(paused)return;
-        if(!ready){
-            bed.portcullis(g.entry,title);
-            bed.trigger(g.sounds,g.impact,transition);
-            return;
-        }
-        // Retain the round bell and non-weapon cues such as debris and
-        // lightning. Avoid playing a synthetic duplicate of a sampled hit.
-        int residual=0;
-        if(!g.contacts)residual|=g.sounds&(Clash|Hit|Gasp);
-        bed.trigger(residual,g.impact,transition);
+        if(ready)bed.unhandled(g,transition,breathing);
+        else bed.portcullis(g.entry,title);
         CloseFoley::trigger(g,title,false,transition);
     }
     // -ArenaReel still consumes 24 kHz mono. Fold and low-pass pairs of

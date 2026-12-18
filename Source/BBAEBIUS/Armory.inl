@@ -1,8 +1,10 @@
-#include "Arms.h"
+#include "GladiatorGear.h"
+#include "Caliga.h"
+#include "Harness.h"
 #include "Serialization/MemoryReader.h"
 #include "Portrait.inl"
 #include "Components/BoxComponent.h"
-static UProceduralMeshComponent* ForgePiece(USkeletalMeshComponent* Parent,FName Socket,const Sand::Mesh& Source){
+static UProceduralMeshComponent* ForgePart(USceneComponent* Parent,FName Socket,const Sand::Mesh& Source){
     auto* Item=NewObject<UProceduralMeshComponent>(Parent->GetOwner());
     Item->SetupAttachment(Parent,Socket);
     Item->SetCollisionEnabled(ECollisionEnabled::NoCollision);
@@ -11,6 +13,7 @@ static UProceduralMeshComponent* ForgePiece(USkeletalMeshComponent* Parent,FName
     TArray<FVector2D> UV;
     TArray<FProcMeshTangent> Tangents;
     TArray<int32> Index;
+    const bool Shin=Socket==TEXT("calf_l")||Socket==TEXT("calf_r");
     for(int I=0;I<Source.size;I++){
         const auto& Vert=Source.data[I];
         P.Add(WorldPoint(Vert.p));N.Add(WorldPoint(Vert.n)*.01);
@@ -22,8 +25,12 @@ static UProceduralMeshComponent* ForgePiece(USkeletalMeshComponent* Parent,FName
         Tangents.Emplace((X-Normal*(X|Normal)).GetSafeNormal(),(Normal|Axis)<0);
         unsigned C=Vert.color;
         auto Linear=FLinearColor::FromSRGBColor(FColor(C>>16,(C>>8)&255,C&255));
-        Linear.A=C==Sand::Leather||C==Sand::Wine?.05f:C==Sand::Dark?.42f:
-            (C==Sand::Gilt||C==Sand::Steel||C==Sand::Brass||C==Sand::Iron||C==Sand::Edge)?.79f:.03f;
+        // Q1 varies the bronze shade per facet. Only the straps and lining
+        // have fixed leather colours across its five finishes.
+        const bool PlatedShin=Shin&&C!=0x623322&&C!=0x663320&&C!=0x762d22&&C!=0x3c2220&&C!=0x44302a;
+        Linear.A=PlatedShin?.68f:C==Sand::Leather||C==Sand::Wine?.05f:C==Sand::Dark?.42f:
+            (C==Sand::Gilt||C==Sand::Steel||C==Sand::Brass||C==Sand::Iron||C==Sand::Edge||
+             C==Sand::Gold||C==Sand::Silver||C==0x4c6657||C==0xdca14b||C==0xd9a65c||C==0x556274||C==0x9d6737)?.79f:.03f;
         Colors.Add(Linear.ToFColor(false));
         Index.Add(I%3==0?I:I%3==1?I+1:I-1);
     }
@@ -32,9 +39,24 @@ static UProceduralMeshComponent* ForgePiece(USkeletalMeshComponent* Parent,FName
     Item->RegisterComponent();
     return Item;
 }
+static UProceduralMeshComponent* ForgePiece(USkeletalMeshComponent* Parent,FName Socket,const Sand::Mesh& Source){
+    return ForgePart(Parent,Socket,Source);
+}
+static UProceduralMeshComponent* ForumPiece(USceneComponent* Parent,const Sand::Mesh& Source){
+    return ForgePart(Parent,NAME_None,Source);
+}
 void FPerformer::Equip(){
     Sand::Mesh M;
-    Sand::blade(M,Style==1||Style==4);
+    if(Equipment&8){
+        // At court the portrait and the royal garments own the costume.
+        // No gladiator harness, collision hull or invisible weapon mesh.
+        Sword=ForgePiece(Skin,"hand_r",M);
+        Shield=ForgePiece(Skin,"hand_l",M);
+        Skin->HideBoneByName("head",PBO_None);
+        CastHead=FPortrait::For(Style).Spawn(Skin);
+        return;
+    }
+    Sand::primaryGear(M,Kit,(Equipment&16)||Style==1||Style==4);
     if(Equipment&1){
         using namespace Sand;
         for(float Sign:{-1.f,1.f}){
@@ -46,9 +68,20 @@ void FPerformer::Equip(){
     Sword=ForgePiece(Skin,"hand_r",M);
     Sword->SetRelativeLocation({4,-2,-5});
     M.size=0;
-    Sand::buckler(M,Style);
+    Sand::secondaryGear(M,Kit,Style,Extra);
+    if(Ally){
+        for(int I=0;I<M.size;++I){
+            auto& Color=M.data[I].color;
+            if(Color==Sand::Wine||Color==0x16434b)Color=0x175365;
+        }
+    }
+    if(Sand::usesShield(Kit))GroundShield.Fit(M,Kit,Style,Extra);
     Shield=ForgePiece(Skin,"hand_l",M);
-    Shield->SetRelativeLocation({4,0,-5});
+    // R1 is authored around the centre of the transverse hand grip.
+    // Align it with the palm in the ClaspL/FoldL pose on the main cast.
+    const bool RoundGrip=!Extra&&(Kit==Sand::School::Open||Kit==Sand::School::Thraex||
+        Kit==Sand::School::Hoplomachus);
+    Shield->SetRelativeLocation(RoundGrip?FVector(1.3,4.4,-7.3):FVector(4,0,-5));
     if(Equipment&4){
         M.size=0;
         using namespace Sand;
@@ -71,6 +104,27 @@ void FPerformer::Equip(){
             V P={.004f,.096f*J,.117f};
             M.rod(P,P+V{-.01f,.002f*J,-.142f},.043f,.029f,Iron,16,{1,0,0},.19f);
         }
+        if(Kit==School::Murmillo||Kit==School::Secutor){
+            const bool Crest=Kit==School::Murmillo;
+            M.rod(Up*.111f,Up*.125f,.16f,.147f,Brass,54,{1,0,0},.88f);
+            for(int I=0;I<13;++I){
+                const float A=.135f*(I-6);
+                V P={.129f*cosf(A),.116f*sinf(A),0};
+                M.rod(P-Up*.04f,P+Up*.113f,I%3?.003f:.007f,.003f,Iron,6);
+            }
+            if(Crest){
+                for(int I=0;I<25;I++){
+                    const float U=I/24.f;
+                    V P={.125f-.25f*U,0,.163f-.047f*sq(U*2-1)};
+                    M.rod(P,P+V{.031f-.094f*U,0,.109f+.056f*sinf(Tau*.5f*U)},.013f,.009f,Ally?0x1e5961:Wine,8);
+                }
+            }
+        }else if(Kit==School::Thraex){
+            for(float S:{-1.f,1.f}){
+                V A={.016f,.074f*S,.151f};
+                M.rod(A,A+V{-.116f,.027f*S,.113f},.022f,.002f,Gilt,11);
+            }
+        }
         Helm=ForgePiece(Skin,"head",M);
         Helm->SetAbsolute(false,false,true);
     }else if(Style>=0){
@@ -79,27 +133,11 @@ void FPerformer::Equip(){
         Helm->SetRelativeLocation({-2,0,5.9});
         Helm->SetRelativeScale3D({1.23,1.17,1.18});
     }
-    if(Style<0){
-        // Strapped caligae follow the animated foot including the separated branch.
-        using namespace Sand;
-        for(FName FootSocket:{FName("foot_l"),FName("foot_r")}){
+    if(!Extra){
+        for(int I=0;I<2;++I){
             M.size=0;
-            M.rod({.068f,0,-.113f},{.068f,0,-.092f},.148f,.147f,Leather,36,{1,0,0},.445f);
-            M.rod({.068f,0,-.107f},{.068f,0,-.103f},.149f,.149f,Gilt,36,{1,0,0},.45f);
-            for(int Strap=0;Strap<4;Strap++){
-                float X=.052f+Strap*.033f;
-                for(float Side:{-1.f,1.f}){
-                    V Bottom={X,Side*.059f,-.1f};
-                    V Top={X-.018f,0,-.026f-Strap*.009f};
-                    M.rod(Bottom,Top,.014f,.012f,Leather,8);
-                    M.rod(Bottom+Up*.013f,Bottom+Up*.019f,.015f,.015f,Gilt,8);
-                }
-            }
-            for(int K=0;K<3;++K){
-                V P=Up*(-.04f+K*.03f);
-                M.rod(P,P+Up*.018f,.067f,.065f,Leather,26);
-            }
-            ForgePiece(Skin,FootSocket,M);
+            Sand::Harness::boot(M,I==0);
+            ForgePiece(Skin,I?"foot_r":"foot_l",M);
         }
     }
     if(Style>=0&&!Extra){
@@ -112,8 +150,42 @@ void FPerformer::Equip(){
         }
         ForgePiece(Skin,"neck_01",M);
     }
-    if(Style>=0||(Equipment&2)){
-        // Overlapping armour lames follow the rib cage. Arm guards rotate with each forearm.
+    const bool HeavyShell=Style>=0?(Kit!=Sand::School::Retiarius&&Kit!=Sand::School::Slinger):(Equipment&2)!=0;
+    if(!Extra){
+        M.size=0;Sand::Harness::cuirass(M,HeavyShell,Style);
+        ForgePiece(Skin,"spine_01",M);
+        if(!HeavyShell){
+            M.size=0;Sand::Harness::crossbelt(M);
+            ForgePiece(Skin,"spine_01",M);
+        }
+        Sand::Mesh LeftSkirt,RightSkirt;
+        M.size=0;Sand::Harness::belt(M,LeftSkirt,RightSkirt,Style>=0);
+        ForgePiece(Skin,"pelvis",M);
+        ForgePiece(Skin,"thigh_l",LeftSkirt);
+        ForgePiece(Skin,"thigh_r",RightSkirt);
+        for(bool Right:{false,true}){
+            M.size=0;Sand::Harness::greave(M,Right,Style,HeavyShell);
+            ForgePiece(Skin,Right?"calf_r":"calf_l",M);
+        }
+        Sand::Mesh Lower;
+        M.size=0;
+        if(Sand::Harness::swordArm(M,Lower)){
+            ForgePiece(Skin,"upperarm_r",M);
+            ForgePiece(Skin,"lowerarm_r",Lower);
+        }
+        M.size=0;Sand::Harness::shieldArm(M,HeavyShell);
+        ForgePiece(Skin,"lowerarm_l",M);
+    }
+    if(Kit!=Sand::School::Open){
+        M.size=0;
+        // Contrasting upper-arm bands keep allies identifiable after target changes.
+        for(float H:{-.072f,-.046f}){
+            M.rod(Sand::Up*H,Sand::Up*(H+.023f),.114f,.112f,Ally?0x237587:0x9a2523,26);
+        }
+        ForgePiece(Skin,"upperarm_r",M);
+    }
+    if(HeavyShell&&Extra){
+        // The more distant squad wears a simpler set of overlapping lames.
         using namespace Sand;
         M.size=0;
         for(int J=-2;J<7;J++){
@@ -140,19 +212,6 @@ void FPerformer::Equip(){
                 M.rod(P,P+Up*.064f,.106f,.082f,K%2?Iron:Gilt,32);
             }
             ForgePiece(Skin,J?"upperarm_r":"upperarm_l",M);
-            M.size=0;
-            if(Style<0||Extra)continue;
-            V shin={-.031f,0,-.32f};
-            M.rod(shin*.18f,shin,.089f,.065f,Iron,32);
-            M.band(shin*.18f,shin,.07f,.094f,Gilt,.022f);
-            M.band(shin*.18f,shin,.83f,.074f,Gilt,.014f);
-            M.band(shin*.18f,shin,.93f,.064f,Leather,.022f);
-            ForgePiece(Skin,J?"calf_r":"calf_l",M);
-            M.size=0;
-            M.rod({.064f,0,-.112f},{.064f,0,-.087f},.142f,.139f,Leather,36,{1,0,0},.43f);
-            M.box({.096f,0,-.056f},{.024f,0,0},{0,.06f,0},{0,0,.04f},Leather);
-            M.rod({.006f,0,-.061f},{0,0,.017f},.067f,.062f,Leather,32);
-            ForgePiece(Skin,J?"foot_r":"foot_l",M);
         }
     }
 }
@@ -160,6 +219,9 @@ void FPerformer::Weapons(const Sand::Fighter& F,const Sand::Fighter& Enemy,const
     const FVector Front=WorldPoint(F.face)*.01;
     const FVector Side=WorldPoint(F.face.right())*.01;
     const FVector Up=FVector::UpVector;
+    const bool Pole=Kit==Sand::School::Retiarius||Kit==Sand::School::Hoplomachus;
+    if(Kit==Sand::School::Retiarius&&!Drop.active)Shield->SetVisibility(F.throwWait<=0&&!F.severed);
+    if(Sand::usesShield(Kit)&&(Fallen||Drop.active))GroundShield.Drop(Shield,F,Drop);
     if(Fallen){
         auto Release=[&](UProceduralMeshComponent* Gear,FVector Half,float Center,double Spin){
             if(Gear->GetAttachParent()!=Skin)return;
@@ -176,21 +238,22 @@ void FPerformer::Weapons(const Sand::Fighter& F,const Sand::Fighter& Enemy,const
             Shape->SetPhysicsLinearVelocity(Front*48+Side*Spin*92+Up*30);
             Shape->SetPhysicsAngularVelocityInDegrees(Side*230*Spin+Up*115);
         };
-        Release(Sword,FVector(4,7,65),47,1);
-        Release(Shield,FVector(32,32,9),10,-1);
+        Release(Sword,Pole?FVector(5,10,126):FVector(4,7,65),Pole?64:47,1);
+        const bool Large=Kit==Sand::School::Murmillo||Kit==Sand::School::Secutor;
+        if(!GroundShield.Released&&Shield->IsVisible())Release(Shield,Large?FVector(56,34,11):FVector(32,32,9),10,-1);
         return;
     }
-    if(Drop.active){
-        if(Shield->GetAttachParent())Shield->DetachFromComponent(FDetachmentTransformRules::KeepWorldTransform);
-        Shield->SetWorldLocationAndRotation(WorldPoint(Drop.p),FRotationMatrix::MakeFromZ(Up*cosf(Drop.pitch)+Front*sinf(Drop.pitch)).Rotator());
-    }
-    if(!Drop.active){
+    if(!Drop.active&&!GroundShield.Released){
         FVector Dir=FMath::Lerp(Front*.49-Side,Front-Side*.15,double(Pose->Weight));
+        if(Pose->Body.release>.001f)
+            Dir=FMath::Lerp(Dir,Front*.10-Side-Up*(.48+.22*Pose->Body.sway),double(Pose->Body.release));
         if(F.block&&F.guardZone==Sand::Head)Dir+=Up*.24;
         if(F.block&&F.guardZone==Sand::Leg)Dir-=Up*.38;
         Shield->SetWorldRotation(FRotationMatrix::MakeFromZX(Dir,Up).Rotator());
+        GroundShield.Hold(Shield);
     }
     FVector Axis=Front*.8+Side*.33+Up*(-.47+Pose->Stride*.82);
+    if(Pole)Axis=Front*.75+Side*.3+Up*.36;
     if(F.block)Axis=Up+Front*.22-Side*.3;
     if(F.charging)Axis=Front*(.8-F.charging)+Up*F.charging+Side*.54;
     if(F.swing){
@@ -207,7 +270,11 @@ void FPerformer::Weapons(const Sand::Fighter& F,const Sand::Fighter& Enemy,const
         else if(F.weapon||F.force>.48f)Axis=Hit*cosf(T*1.62f)-Up*sinf(T*1.62f);
         else Axis=Hit*cosf(T*1.79f)-Side*sinf(T*1.79f)-Up*(T*.34);
     }
-    if(F.trauma.descending()){
+    if(F.throwing==Sand::Throw::Stone){
+        const double Spin=F.progress()*UE_DOUBLE_PI*2;
+        Axis=Front*FMath::Cos(Spin)+Up*FMath::Sin(Spin)+Side*.35;
+    }
+    if(F.trauma.falling()&&!F.swing){
         double U=F.trauma.low;
         Axis=FMath::Lerp(Axis,Front*.93+Side*(.82-U*1.28)-Up*.12,U);
     }
@@ -221,6 +288,11 @@ void FPerformer::Separate(FName Bone,Sand::V Push){
     auto Bones=Skin->GetBoneSpaceTransforms();
     if(!Bones.IsValidIndex(Index))return;
     const FTransform Pivot=Skin->GetSocketTransform(Bone);
+    // An unrelated injury must never move a previous stream to a different limb.
+    const int Site=Crown?Sand::Head:LeftArm?Sand::Arm:(Index==9||Index==11)?4:Sand::Leg;
+    auto& Source=Wounds[Site];
+    Source.Parent=Skin->GetParentBone(Bone);
+    Source.Offset=Skin->GetSocketTransform(Source.Parent).InverseTransformPosition(Pivot.GetLocation());
     const FName End=LeftArm?"hand_l":Index==9?"foot_r":"foot_l";
     FVector Link=Crown?Pivot.GetUnitAxis(EAxis::Z)*16:Skin->GetSocketLocation(End)-Pivot.GetLocation();
     if(Index==11||Index==18)Link=Pivot.GetUnitAxis(EAxis::X)*18;
@@ -233,13 +305,21 @@ void FPerformer::Separate(FName Bone,Sand::V Push){
     Shape->InitBoxExtent({Radius,Radius,Crown?14.:Link.Size()*.5+4});
     Shape->SetCollisionProfileName("PhysicsActor");
     Shape->SetCollisionResponseToAllChannels(ECR_Ignore);
+    Shape->SetCollisionObjectType(ECC_PhysicsBody);
     Shape->SetCollisionResponseToChannel(ECC_WorldStatic,ECR_Block);
+    Shape->SetCollisionResponseToChannel(ECC_PhysicsBody,ECR_Block);
+    Shape->SetUseCCD(true);
+    Shape->SetMaxDepenetrationVelocity(NAME_None,90.f);
     Shape->RegisterComponent();
+    Shape->SetMassOverrideInKg(NAME_None,Crown?4.1f:LeftArm?3.8f:Link.Size()<23?1.25f:8.8f);
 
     auto* Piece=NewObject<USkeletalMeshComponent>(Owner);
     Piece->SetupAttachment(Shape);
     Piece->SetRelativeTransform(Pivot.GetRelativeTransform(Frame));
     Piece->SetSkeletalMeshAsset(Skin->GetSkeletalMeshAsset());
+    // Preserve the same skin and cloth instances on both sides of a break.
+    for(int32 Slot=0;Slot<Skin->GetNumMaterials();++Slot)
+        Piece->SetMaterial(Slot,Skin->GetMaterial(Slot));
     Piece->SetAnimInstanceClass(UCastMotion::StaticClass());
     Piece->SetCollisionEnabled(ECollisionEnabled::NoCollision);
     Piece->VisibilityBasedAnimTickOption=EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones;
@@ -269,7 +349,7 @@ void FPerformer::Separate(FName Bone,Sand::V Push){
     FVector Fwd=WorldPoint(Push).GetSafeNormal(),Side=FVector::UpVector^Fwd;
     Shape->SetSimulatePhysics(true);
     Shape->SetAngularDamping(2.6f);
-    Shape->SetPhysicsLinearVelocity(Fwd*(Crown?178:113)+Side*(Index==9?92:-89)+FVector(0,0,69));
+    Shape->SetPhysicsLinearVelocity(Fwd*(Crown?178:113)+Side*(Index==9?92:LeftArm?-33:-89)+FVector(0,0,69));
     Shape->SetPhysicsAngularVelocityInDegrees(Side*194+Fwd*76);
     ++Pieces;
     UE_LOG(LogTemp,Display,TEXT("SEPARATE bone=%s count=%d body=%d length=%.1f"),

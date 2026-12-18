@@ -1,0 +1,118 @@
+#pragma once
+#include "Duel.h"
+
+namespace Sand::Shop {
+// Free first-person navigation and the one transaction the merchant is
+// willing to make after a bout. The combat simulation never sees shop input.
+struct Visit {
+    enum Stage {Explore,Approach,Inspect,Exchange,Handover,Withdraw,Depart};
+    enum Cue {Quiet,Foot,Slide,Refuse,Coins,Take,Latch};
+    Stage stage=Explore;
+    Cue cue=Quiet;
+    V position={-3.54f,0,0};
+    float yaw=0,pitch=-.115f,pace=0,bob=0;
+    float age=0,elapsed=0,blend=0,reach=0,push=0,lift=0,denial=0,drawBack=1;
+    int held=0,display=0,wanted=0;
+    bool sold=false,seen=false;
+    unsigned bout=0;
+    static float ease(float t){t=cap(t);return t*t*(3-2*t);}
+    void begin(const Game& g,int keys){
+        *this={};
+        bout=g.boutId;held=keys;
+        sold=g.purse.boughtBout==bout;
+        display=wanted=g.purse.mace?1:0;
+    }
+    bool atCounter()const{
+        return position.x>=-2.12f&&fabsf(position.y)<.99f&&
+            dot(dir(yaw),(V{-.42f,0,0}-position).unit())>.54f&&fabsf(pitch)<1.06f;
+    }
+    bool atDoor()const{
+        return fabsf(position.x+2.60f)<.83f&&position.y>=1.53f;
+    }
+    float fade()const{return stage==Depart?ease(elapsed/.38f):1-ease(age/.40f);}
+    bool hasProduct()const{return !sold||(stage==Handover&&lift<1);}
+    float focus()const{return blend;}
+    // One continuous dolly, preserving yaw wrap and the player's previous
+    // eye on cancellation. The delivered item crosses the counter first.
+    V eye()const{
+        return mix(position+Up*(1.605f+bob*.019f),V{-1.525f-.26f*push,0,1.655f+.12f*push},blend);
+    }
+    V direction()const{
+        V look=dir(yaw)*cosf(pitch)+Up*sinf(pitch);
+        return mix(look,(V{-.25f-.43f*push,0,1.11f+(display==2?.064f:0)*reach}-eye()).unit(),blend).unit();
+    }
+    void walk(float dt,int keys,float dx,float dy){
+        yaw=remainderf(yaw+dx+2.1f*dt*(!!(keys&TurnRight)-!!(keys&TurnLeft)),Tau);
+        pitch=cap(pitch+dy,-1.20f,.9f);
+        V f=dir(yaw);
+        V move=f*float(!!(keys&Forward)-!!(keys&Back))+f.right()*float(!!(keys&Right)-!!(keys&Left));
+        V old=position;
+        position=position+move.unit()*(dt*(keys&Creep?.93f:2.05f));
+        position.x=cap(position.x,-3.92f,-1.355f);
+        position.y=cap(position.y,-1.52f,2.105f);
+        if(position.x>-1.73f&&position.y>1.67f){
+            if(old.x<=-1.73f)position.x=-1.73f;else position.y=1.67f;
+        }
+        float meters=(position-old).len(),before=pace;
+        pace+=meters/.715f;
+        if(int(pace)!=int(before))cue=Foot;
+        bob+=(meters>.001f?sinf(pace*Tau)-bob:-bob)*cap(dt*16);
+    }
+    void next(Stage to){stage=to;elapsed=0;denial=0;}
+    // Return true only after the player used the exit. Settlement happens
+    // in Game on victory and payment happens here once, at the counter.
+    bool advance(Game& g,float dt,int keys,float dx=0,float dy=0,int wheel=0){
+        cue=Quiet;
+        if(g.phase!=Reward||g.wait<=.85f||g.purse.paidBout!=g.boutId)return false;
+        if(bout!=g.boutId)begin(g,keys);
+        int tap=keys&~held;held=keys;
+        const bool use=tap&(Shove|ContinueRun|Sand::Light);
+        dt=cap(dt,0,.10f);age+=dt;elapsed+=dt;
+        denial=fmaxf(0,denial-dt);
+        if(stage==Explore){
+            walk(dt,keys,dx,dy);
+            // The merchant rests behind the opening until spoken to.
+            if(use&&atDoor()){next(Depart);cue=Latch;}
+            else if(use&&atCounter()&&!sold){next(Approach);seen=true;cue=Slide;}
+        }else if(stage==Approach){
+            blend=ease(elapsed/.58f);
+            reach=ease((elapsed-.1f)/.66f);
+            if(reach>=1)next(Inspect);
+        }else if(stage==Inspect||stage==Exchange){
+            const int step=!!(tap&(Right|TurnRight))-!!(tap&(Left|TurnLeft))+wheel;
+            if(tap&(Heavy|Back)){
+                if(stage==Exchange)wanted=display;
+                drawBack=reach;
+                next(Withdraw);cue=Slide;
+            }else if(step||(tap&(One|Two|Three))){
+                wanted=tap&One?0:tap&Two?1:tap&Three?2:(wanted+(step>0?1:2))%3;
+                if(stage==Inspect&&display!=wanted){next(Exchange);cue=Slide;}
+            }else if(stage==Inspect&&use){
+                g.purse.selected=display;
+                if(g.purse.buy(bout,g.upgrades)){sold=true;cue=Coins;next(Handover);}
+                else{denial=1.65f;cue=Refuse;}
+            }
+            if(stage==Exchange){
+                // Swap behind the wall. Queued browsing never substitutes
+                // a product out in the open or accepts a trailing click.
+                reach=ease(fabsf(elapsed-.34f)/.34f);
+                if(elapsed>=.30f&&elapsed<=.4f)display=wanted;
+                if(elapsed>=.68f){
+                    if(display==wanted)next(Inspect);
+                    else elapsed=0;
+                }
+            }
+        }else if(stage==Handover){
+            push=ease((elapsed-.12f)/.73f);
+            if(!lift&&elapsed>.97f)cue=Take;
+            lift=ease((elapsed-.97f)/.55f);
+            if(elapsed>=1.84f){drawBack=1;next(Withdraw);cue=Slide;}
+        }else if(stage==Withdraw){
+            reach=drawBack*(1-ease(elapsed/.65f));
+            blend=1-ease((elapsed-.12f)/.58f);
+            if(elapsed>=.70f){push=0;next(Explore);}
+        }
+        return stage==Depart&&elapsed>=.40f;
+    }
+};
+} // namespace Sand::Shop

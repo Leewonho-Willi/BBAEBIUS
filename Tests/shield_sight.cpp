@@ -47,7 +47,24 @@ static void shoulder(bool right) {
 	assert(first.mode==Mode::FirstPerson && !first.offset.len());
 }
 
+static void weaponHand(){
+	Frame f;
+	f.eye={-2.48f,.84f,1.65f};f.target={2.88f,.2f,1.24f};
+	f.horizontalFov=1.39626f;f.rightRoom=.6976f;f.leftRoom=f.liftRoom=0;
+	f.player={{0,0,1},{0,0,1.71f},.28f};f.keepPlayer=true;
+	f.shield={{.43f,.10f,1.38f},{.43f,.10f,1.38f},.23f};
+	assert(ViewRig{}.step(f,1).obscured<=.12f);
+	f.threat={{2.88f,-.17f,1.3f},{2.72f,-.25f,1.22f},.095f};
+	const auto r=ViewRig{}.step(f,1);
+	assert(r.obscured>.12f && r.remaining<=.12f && r.requested<=f.rightRoom);
+	f.shield={}; f.arm={{0,.44f,1.40f},{.35f,.30f,1.38f},.13f};
+	const auto arm=ViewRig{}.step(f,1);
+	assert(arm.obscured>.12f&&arm.remaining<arm.obscured);
+	f.manual=true;
+	assert(!ViewRig{}.step(f,1).requested);
+}
 int main() {
+	weaponHand();
 	shoulder(true); shoulder(false);
 	auto f=field();
 	ViewRig rig;

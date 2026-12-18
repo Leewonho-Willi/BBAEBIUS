@@ -16,7 +16,7 @@ public:
 	void reset() { *this=CombatBreath{}; }
 
 	Pose step(const Fighter& f,double dt,float exchange,bool impact=false) {
-		if(f.hp<=0 || f.headLost || f.breath<=0 || f.trauma.ending!=Condition::Active) {
+		if(f.hp<=0 || f.headLost || (f.breath<=0 && f.lung>0) || f.trauma.ending!=Condition::Active) {
 			reset();
 			return {};
 		}
@@ -47,7 +47,7 @@ public:
 		const double active=dt-pause;
 		// Integrate the exponential exactly over the part outside a breath hold.
 		const double integral=target*active+(atResume-effort)/rate;
-		const double base=.225+.10*fatigue+.09*strain;
+		const double base=.225+.10*fatigue+.09*strain+.20*f.exhaustion();
 		const double next=phase+base*active+.58*integral;
 		constexpr double release=.42;
 		pose.exhales=unsigned(std::floor(next-release)-std::floor(phase-release));

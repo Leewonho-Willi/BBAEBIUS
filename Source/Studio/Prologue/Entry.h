@@ -7,6 +7,13 @@ namespace ArenaStory {
 struct Entry {
     static constexpr float Start=-114.f, Back=-118.8f, Door=-108.f, Front=-105.8f;
     static constexpr float Width=3.35f, OpenTime=1.64f;
+    // The two leaves rest along the walls outside the grille. Their handles
+    // leave 2.39 m on either side of centre, even after a full quarter turn.
+    static constexpr float Oak=-107.3f, Clearance=2.39f, OpenLift=2.30f;
+    static constexpr float LeafEnd=Oak+2.42f, Exit=LeafEnd+.43f;
+    static float opening(float height){
+        return std::isfinite(height)?clamp(height/OpenLift,0,1):0.f;
+    }
     bool enabled=false, moving=false, entered=false;
     float clock=0, lift=0, outside=0;
     int links=0, impacts=0;
@@ -32,41 +39,55 @@ struct Entry {
             if(next>links)links=next;
             if(clock>=OpenTime)++impacts;
         }
-        if(x>=Front+.5f&&lift>2.3f)entered=true;
+        if(x>=Exit&&lift>=OpenLift)entered=true;
         outside=ease((x-Door+3.4f)/7.f);
     }
     void collide(float oldX,float oldY,float& x,float& y)const{
         if(!enabled)return;
-        constexpr float wall=Width+.98f;
-        if(x>=Front+.42f)return;
-        if(oldX>=Front+.42f&&std::abs(y)>=Width-.36f&&std::abs(y)<wall){
-            x=Front+.42f;
+        constexpr float wall=Width+.98f, lane=Clearance-.40f;
+        // Test the crossed plane before accepting an endpoint in the arena.
+        // A long step must not skip a closed grille in either direction.
+        if(lift<OpenLift){
+            if(oldX>=Exit&&x<Exit&&std::abs(y)<wall){x=Exit;return;}
+            if(oldX<Door&&std::abs(oldY)<wall&&x>Door-.50f)x=Door-.50f;
+        }
+        if(x>=Exit)return;
+        if(oldX>=Exit&&std::abs(y)>lane&&std::abs(y)<wall){
+            x=Exit;
             return;
         }
         if(std::abs(oldY)>=wall){
             if(std::abs(y)<wall)y=oldY<0?-wall:wall;
             return;
         }
-        y=clamp(y,-Width+.36f,Width-.36f);
-        x=clamp(x,Back+.46f,lift<2.30f?Door-.50f:120.f);
+        // A diagonal run must also clear the bronze lamps, the racks and
+        // the tips of the oak leaves as they come to rest past the pillars.
+        y=clamp(y,-lane,lane);
+        x=std::fmax(x,Back+.46f);
     }
-    // Shorten a shoulder camera ray at the interior surfaces of the vault.
+    // Sweep the camera boom against both sides from either direction. A
+    // shortened boom never steers the player's chosen view.
     float cameraFraction(float x,float y,float z,float dx,float dy,float dz)const{
         if(!enabled)return 1;
         float k=1.f;
-        auto plane=[&](float gap,float speed){
-            if(speed>.0001f)k=clamp(gap/speed,0,k);
+        auto block=[&](float x0,float x1,float y0,float y1,float bottom){
+            float enter=0,leave=k;
+            auto slab=[&](float p,float d,float lo,float hi){
+                if(std::abs(d)<.000001f)return p>=lo&&p<=hi;
+                float a=(lo-p)/d,b=(hi-p)/d;
+                enter=std::fmax(enter,std::fmin(a,b));
+                leave=std::fmin(leave,std::fmax(a,b));
+                return enter<=leave;
+            };
+            if(slab(x,dx,x0,x1)&&slab(y,dy,y0,y1)&&slab(z,dz,bottom,11.f))k=enter;
         };
-        if(x<=Front&&std::abs(y)<Width){
-            plane(x-Back-.19f,-dx);
-            plane(Width-.16f-y,dy);
-            plane(Width-.16f+y,-dy);
-            plane(4.55f-z,dz);
-            if(lift<z+.18f&&x<Door)plane(Door-x-.18f,dx);
-        }else if(x>Front&&std::abs(y)<Width+1.2f&&dx<0&&
-                 (std::abs(y+dy)>Width-.2f||z+dz>4.55f)){
-            plane(x-Front-.12f,-dx);
-        }
+        constexpr float inner=Clearance-.17f, outer=Width+.76f;
+        block(Back-.97f,Back+.19f,-outer,outer,-1);
+        block(Back,LeafEnd+.17f,inner,outer,-1);
+        block(Back,LeafEnd+.17f,-outer,-inner,-1);
+        block(Back,Front+.17f,-outer,outer,4.55f);
+        block(Door-.32f,Door+.18f,-inner,inner,lift-.18f);
+        if(lift<OpenLift)block(Oak-.48f,LeafEnd+.17f,-inner,inner,-1.f);
         return k;
     }
 };

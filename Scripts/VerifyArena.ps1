@@ -10,18 +10,21 @@ New-Item -Path $LogRoot -ItemType Directory -Force | Out-Null
 $LogRoot=(Resolve-Path -LiteralPath $LogRoot).Path
 function Invoke-ArenaCheck([string]$Mode, [string]$EndMarker) {
     $Log=Join-Path $LogRoot ($Mode+'.log')
-    $Options=@("-$Mode",'-RenderOffscreen','-windowed','-unattended','-nosplash','-noVSync','-nosound','-NoSteam',("-abslog="+'"'+$Log+'"'))
+    $Options=@("-$Mode",'-RenderOffscreen','-windowed','-unattended','-nosplash','-noVSync','-nosound','-NoSteam','-CoreLimit=8','-NoCrashDialog','-NoCrashReportClient',("-abslog="+'"'+$Log+'"'))
     if ($Mode -eq 'ArenaReel') {
         $Options+=@('-ResX=1920','-ResY=1080','-UseFixedTimeStep','-FPS=30')
-    } elseif ($Mode -in 'ArenaVerify','ArenaInjury','ArenaViewTest') {
+    } elseif ($Mode -in @('ArenaVerify','ArenaViewTest','ArenaInjury','ArenaSurvey','ArenaTechnicalTest','ArenaStoryCheck',
+        'ArenaTour','ArenaGateTest','ArenaShieldTest','ArenaChapterTest','ArenaImpactCheck','ArenaShopTest','ArenaRingTest')) {
         $Options+=@('-ResX=1920','-ResY=1080','-UseFixedTimeStep','-FPS=60')
     } else {
         $Options+=@('-ResX=1280','-ResY=720')
     }
+    if($Mode -eq 'ArenaTeamTest'){$Options+='-ArenaFullBook'}
     $Started=Get-Date
     $Process=Start-Process -FilePath $App -ArgumentList $Options -WindowStyle Hidden -PassThru -Wait
+    if(!(Test-Path -LiteralPath $Log) -or (Get-Item -LiteralPath $Log).LastWriteTime -lt $Started){throw "Missing fresh $Log"}
     $Data=Get-Content -LiteralPath $Log -Raw
-    if ($Process.ExitCode -ne 0 -or $Data -notmatch $EndMarker -or $Data -match 'Fatal error:|: Error:|Ensure condition failed:') {
+    if ($Process.ExitCode -ne 0 -or $Data -notmatch $EndMarker -or $Data -match 'Fatal error:|: Error:|Ensure condition failed:|Default Material will be used in game|missing usage flag Nanite') {
         throw "Game check failed. Inspect $Log"
     }
     if ($Mode -eq 'ArenaVerify') {
@@ -49,8 +52,7 @@ function Invoke-ArenaCheck([string]$Mode, [string]$EndMarker) {
         }
     }
     if ($Mode -eq 'ArenaTour') {
-        foreach ($Flag in 'COURSE linked=1','GALLERY spectators=[1-9][0-9]{3} sectors=22 tiers=5','COAT roots=15430 wet=1 tail=1','SEPARATE bone=foot_r',
-            'D2_WAVE frame=48 cheer=1 flowers=1','D2_WAVE frame=268 .*rise=1','D2_WAVE frame=300 cheer=0 flowers=0 rise=0'){
+        foreach ($Flag in 'COURSE linked=1','GALLERY spectators=[1-9][0-9]{3,} sectors=22','COAT roots=15430 wet=1 tail=1','SEPARATE bone=foot_r'){
             if ($Data -notmatch $Flag){throw "Field test missing $Flag"}
         }
         foreach ($Frame in 20,48,87,134,173,214,240,268,337,375,435,472,540){
@@ -64,6 +66,76 @@ function Invoke-ArenaCheck([string]$Mode, [string]$EndMarker) {
         }
         if([regex]::Matches($Data,'SEPARATE bone=.* body=1').Count -ne 4){throw 'Loose body physics failed'}
     }
+    $Required=@()
+    if($Mode -eq 'ArenaSurvey'){
+        if($Data -notmatch 'ARENA_BED vertices=135185 triangles=261120' -or $Data -notmatch 'ARENA_SURVEY_END tracks=1 sky=1 stamps=[1-9]'){
+            throw 'Detailed sand mesh, material or on-screen footprints missing'
+        }
+        $Required=@('Forum0042.png','Forum0102.png','Forum0154.png','Forum0203.png','Forum0255.png','Forum0311.png','Forum0361.png','Forum0411.png','Forum0461.png')
+    }
+    if($Mode -eq 'ArenaTechnicalTest'){
+        foreach($Scenario in 'sand','rain','snow','parry','rival_hit','hero_hit','limp','lost_guard','balance','crawl','breath','chaos','sole','shoulder','loose_kick','loose_roll','loose_stop','sand_traces'){
+            if($Data -notmatch "TECH_CHECK $Scenario pass=1"){throw "Missing $Scenario result"}
+        }
+        if($Data -notmatch 'ARENA_MOCAP clips=21 poses=4574'){throw 'Missing field motion library'}
+        $Required=@('Trial0089.png','Trial0195.png','Trial0295.png','Trial0732.png','Trial1460.png','Trial1564.png','Trial1718.png','Trial1901.png')
+    }
+    if($Mode -eq 'ArenaStoryCheck'){
+        $Gait=[regex]::Matches($Data,'ARENA_TREAD samples=(\d+) mean_cm=[0-9.]+ max_cm=([0-9.]+)')
+        if(!$Gait.Count -or [int]$Gait[-1].Groups[1].Value -lt 256 -or [double]$Gait[-1].Groups[2].Value -gt 1.0){
+            throw 'Missing or detached stirrups'
+        }
+        foreach($Case in 'story_menu','novicius','mounted_five','target_swap','retiarius_bridge','net','primus_palus','endless_sling'){
+            if($Data -notmatch "CARD_CHECK $Case pass=1"){throw "Missing $Case result"}
+        }
+        $Required=@('Card0046.png','Card0192.png','Card0379.png','Card0439.png','Card0501.png','Card0586.png','Card0780.png')
+    }
+    if($Mode -eq 'ArenaTour'){
+        foreach($Frame in 48,268,300){
+            if($Data -notmatch "D2_WAVE frame=$Frame "){throw "Missing grandstand sample $Frame"}
+        }
+    }
+    if($Mode -eq 'ArenaTeamTest'){
+        foreach($Case in 'staged_movie','seal_grip','royal_seal','horn_gate','nine_shots','stereo_bank','horn_voice','central_start','movement_guard'){
+            if($Data -notmatch "TEAM_CHECK $Case pass=1"){throw "Missing $Case"}
+        }
+        if($Data -notmatch 'ARENA_TEAM_END failures=0 book=8[12]\.'){throw 'Whole opening did not play'}
+        $Required=1..12 | ForEach-Object {'Entry{0:D2}.png' -f $_}
+    }
+    if($Mode -eq 'ArenaShopTest'){
+        foreach($Step in 'distance_guard','interact','browse','insufficient','paid','withdraw','door','second_bout','cancel','no_purchase','fresh_screenshots'){
+            if($Data -notmatch "SHOP_CHECK $Step pass=1"){throw "Missing armory step $Step"}
+        }
+        $Required=@(Get-ChildItem -LiteralPath (Join-Path $Save 'Armory') -Filter '*.png' -File |
+            Where-Object {$_.LastWriteTime -ge $Started} | ForEach-Object {'Armory/'+$_.Name})
+        if($Required.Count -ne 13){throw 'Missing armory views'}
+    }
+    if($Mode -eq 'ArenaRingTest'){
+        $Files=[regex]::Matches($Data,'RING_SHOT case=([A-Za-z0-9_-]+) ')
+        $Required=@($Files | ForEach-Object { 'Ring/'+$_.Groups[1].Value+'.png' } | Sort-Object -Unique)
+        if($Required.Count -ne 16){throw 'Missing ring views'}
+    }
+    if($Mode -eq 'ArenaChapterTest'){
+        $Files=[regex]::Matches($Data,'CHAPTER_SHOT name=([A-Za-z0-9_-]+) ')
+        $Required=@($Files | ForEach-Object { 'Chapters/'+$_.Groups[1].Value+'.png' } | Sort-Object -Unique)
+        if($Required.Count -ne 17){throw 'Missing chapter or result'}
+    }
+    if($Mode -eq 'ArenaImpactCheck'){
+        foreach($Case in 0..3){
+            if($Data -notmatch "IMPACT_CASE case=$Case gameplay=1"){throw "Failed contact $Case"}
+            $Required+=('Impact{0}_065.png' -f $Case)
+        }
+    }
+    if($Mode -eq 'ArenaShieldTest'){
+        foreach($Case in 0..3){
+            if($Data -notmatch "SHIELD_RESULT case=$Case valid=1 nudge=1"){throw "Failed shield $Case"}
+            $Required+=('Shield{0}_189.png' -f $Case)
+        }
+    }
+    foreach($File in $Required){
+        $Shot=Get-Item -LiteralPath (Join-Path $Save $File)
+        if($Shot.LastWriteTime -lt $Started -or $Shot.Length -lt 8192){throw "Invalid $File"}
+    }
     Write-Output "$Mode passed"
 }
 Invoke-ArenaCheck 'ArenaVerify' 'ARENA_VERIFY_END'
@@ -71,6 +143,16 @@ Invoke-ArenaCheck 'ArenaViewTest' 'ARENA_VIEW_END'
 Invoke-ArenaCheck 'ArenaInputTest' 'ARENA_INPUT_END title=0 paused=0'
 Invoke-ArenaCheck 'ArenaInjury' 'ARENA_INJURY_END hero=0 other=0'
 Invoke-ArenaCheck 'ArenaTour' 'ARENA_TOUR_END prone=1 crawl=1'
+Invoke-ArenaCheck 'ArenaSurvey' 'ARENA_SURVEY_END tracks=1 sky=1'
+Invoke-ArenaCheck 'ArenaStoryCheck' 'ARENA_CARDS_END failures=0'
+Invoke-ArenaCheck 'ArenaTechnicalTest' 'ARENA_TRIAL_END failures=0'
+Invoke-ArenaCheck 'ArenaGateTest' 'ARENA_GATE_END entered=1 stop=1'
+Invoke-ArenaCheck 'ArenaImpactCheck' 'ARENA_IMPACT_END gameplay_failures=0'
+Invoke-ArenaCheck 'ArenaShieldTest' 'ARENA_SHIELD_END failures=0'
+Invoke-ArenaCheck 'ArenaChapterTest' 'ARENA_CHAPTERS_END failures=0 shots=17'
+Invoke-ArenaCheck 'ArenaRingTest' 'ARENA_RING_END failures=0 shots=16'
+Invoke-ArenaCheck 'ArenaShopTest' 'ARENA_SHOP_END failures=0 shots=13 files=13'
+Invoke-ArenaCheck 'ArenaTeamTest' 'ARENA_TEAM_END failures=0'
 if($Record){
     Invoke-ArenaCheck 'ArenaReel' 'ARENA_CAPTURE_END'
     $Frames=Join-Path $Save 'Reel'

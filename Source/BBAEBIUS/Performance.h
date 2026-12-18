@@ -1,0 +1,229 @@
+#pragma once
+#include "Duel.h"
+#include <cstdint>
+#include <cstddef>
+#include <vector>
+
+namespace Sand {
+// Retargeted BMC1 stream from the field art pack. Position is in hundredths
+// of a centimetre, local unit quaternions are signed normalized XYZW.
+struct Performance {
+    static constexpr int Clips=21,Joints=18,Stride=3+Joints*4;
+    struct Range {int start=0,frames=0,hz=0;};
+    struct Pose {float translation[3]{};float rotation[Joints][4]{};};
+    Range range[Clips]{};
+    std::vector<std::int16_t> data;
+    bool ready()const{return !data.empty();}
+    bool load(const std::uint8_t* raw,std::size_t bytes){
+        data.clear();
+        if(!raw||bytes<8||bytes>4*1024*1024||raw[0]!='B'||raw[1]!='M'||raw[2]!='C'||raw[3]!='1')return false;
+        auto u16=[raw](std::size_t off){return raw[off]+256*raw[off+1];};
+        if(u16(4)!=Clips||u16(6)!=Joints)return false;
+        std::vector<std::int16_t> keys;
+        keys.reserve(bytes/2);
+        std::size_t off=8;
+        for(auto& clip:range){
+            if(off+4>bytes)return false;
+            clip={int(keys.size()),u16(off),u16(off+2)};off+=4;
+            if(clip.frames<2||(clip.hz!=30&&clip.hz!=60)||off+clip.frames*Stride*2>bytes)return false;
+            for(int i=0;i<clip.frames;i++){
+                float norm=0;
+                for(int j=0;j<Stride;j++){
+                    const int word=u16(off);off+=2;
+                    const int value=word<32768?word:word-65536;
+                    keys.push_back(std::int16_t(value));
+                    if(j<3)continue;
+                    norm+=sq(value/32767.f);
+                    if((j-3)%4==3){
+                        if(norm<.98f||norm>1.02f)return false;
+                        norm=0;
+                    }
+                }
+            }
+        }
+        if(off!=bytes)return false;
+        data.swap(keys);
+        return true;
+    }
+    float seconds(int id)const{
+        return ready()&&id>=0&&id<Clips?float(range[id].frames-1)/range[id].hz:0;
+    }
+    bool sample(int id,float phase,Pose& out)const{
+        if(!ready()||id<0||id>=Clips||!(phase>=0&&phase<=1))return false;
+        const auto& clip=range[id];
+        const float f=phase*(clip.frames-1);
+        const int i=int(f),k=i+1<clip.frames?i+1:i;
+        const auto* a=data.data()+clip.start+i*Stride;
+        const auto* b=data.data()+clip.start+k*Stride;
+        const float t=f-i;
+        for(int j=0;j<3;j++)out.translation[j]=.01f*(a[j]+(b[j]-a[j])*t);
+        for(int joint=0;joint<Joints;joint++){
+            const int start=3+joint*4;
+            float cosine=0;
+            for(int j=0;j<4;j++)cosine+=float(a[start+j])*b[start+j];
+            const float signedT=cosine<0?-t:t;
+            float norm=0;
+            auto& q=out.rotation[joint];
+            for(int j=0;j<4;j++){
+                q[j]=a[start+j]*(1-t)+b[start+j]*signedT;
+                norm+=sq(q[j]);
+            }
+            const float inv=1/sqrtf(norm);
+            for(float& value:q)value*=inv;
+        }
+        return true;
+    }
+};
+
+// Preserve the UE take's footwork during launch and braking. A sustained
+// stride uses measured walk/run cadence instead of scaling every take by
+// instantaneous speed (which had jog and sprint both close to two cycles/s).
+struct FootCadence {
+    float previous=0,settled=0;
+    static float advance(float phase,float turns,const Fighter& f,bool moving){
+        phase+=moving&&dot(f.face,f.stride)<-.2f?-turns:turns;
+        return phase-floorf(phase);
+    }
+    float rate(const Fighter& f,float dt,float span,bool moving){
+        const float speed=f.speed;
+        const float acceleration=fabsf(speed-previous)/fmaxf(.0001f,dt);
+        previous=speed;
+        if(!moving){settled=0;return 1/fmaxf(.001f,span);}
+        const float steady=1-cap((acceleration-1.6f)/3.f);
+        settled+=cap(steady-settled,-12*dt,5*dt);
+        const float base=speed<1.6f?1.22f:speed<3.6f?2.9f:5.65f;
+        const float launch=cap(speed/base,.65f,1.28f)/fmaxf(.001f,span);
+        // BMC1 clips 7 and 9 last 64/60 and 45/60s respectively. The UE
+        // jog retains its own lower body while the two captures crossfade.
+        const float stride=speed<1.6f?cap(speed/1.28f,.55f,1.22f)*(60.f/64):
+            speed<3.6f?(60.f/45)*(.87f+.065f*speed):
+            (60.f/45)*(1.10f+.048f*(speed-3.6f)*2);
+        const float limp=f.slow||f.trauma.limp>.3f?1-.22f*cap(f.trauma.limp):1;
+        return launch+(cap(stride,.48f,2.04f)*limp-launch)*settled;
+    }
+};
+
+// Snapshot of the authored shield take. Its clock always runs forwards,
+// even while the two legs travel backwards through the locomotion cycle.
+struct GuardStride {
+    int take=-1;
+    float at=0,weight=0;
+    bool moving=false;
+    void update(const Fighter& f,float dt,float span,int sequence,bool rig,float pain){
+        const bool available=rig&&span>0&&f.canBlock()&&!f.headLost&&!f.prone()&&!f.hop&&
+            !f.mounted&&!f.dodge&&!f.swing&&!f.charging&&!f.held&&!f.recoil&&
+            !f.stun&&!f.knock&&!f.broken&&!f.trauma.falling()&&pain<=0;
+        if(!available||(!f.block&&weight<=0)){*this={};return;}
+        const float elapsed=fmaxf(0,dt);
+        weight=cap(weight+elapsed*(f.block?16.f:-10.f));
+        if(weight<=0){*this={};return;}
+        moving=f.block&&f.speed>.12f;
+        take=sequence;
+        at=fmodf(at+elapsed,span);
+    }
+    // On Portrait24 the spine branches at index 2. Test ancestry so fingers
+    // follow the guard while shins, ankles and any toe descendants stay free.
+    template<class Parent>
+    static bool upper(int joint,Parent parent){
+        while(joint>2)joint=parent(joint);
+        return joint==2;
+    }
+};
+struct PerformanceCue {
+    int clip=-1;
+    float phase=0,weight=0;
+    bool loop=false;
+    float running=0,mass=0,weak=0;
+    bool shield=false;
+    GuardStride guard{};
+    bool recovery()const{return clip>=0&&clip<6;}
+    bool move()const{return clip>=6&&clip<10;}
+    bool gesture()const{return clip>=16;}
+    float freeHands(float captured)const{return gesture()?1.f-cap(captured):1.f;}
+    // Apply the second take only above the pelvis. Leg timing, support and
+    // sole deformation remain on the very same phase as the UE jog.
+    bool upperBlend()const{return clip==7&&running>0;}
+    float armCapture(int joint)const{
+        if(joint==5||joint==12)return 1;
+        const bool left=joint>=12;
+        const bool hand=joint==8||joint==15;
+        const float burden=left?(shield?.9f:0):mass;
+        return (hand?.64f:.94f)-.18f*burden-(left?0:.15f*weak);
+    }
+    static bool upperJoint(int id){return (id>=2&&id<=8)||(id>=12&&id<=15);}
+    float influence(int id,float alpha)const{
+        const bool arm=(id>=5&&id<=8)||(id>=12&&id<=15);
+        if(move()){
+            if(!upperJoint(id))return alpha;
+            // The UE jog supplies the legs. Its smaller capture weight must
+            // not also erase the rolling shoulders and opposing arm swing.
+            if(upperBlend())alpha=fmaxf(alpha,fminf(.78f,alpha*2.35f));
+            return arm?alpha*armCapture(id):alpha;
+        }
+        if(!upperJoint(id)&&!recovery())alpha*=gesture()?.16f:.23f;
+        return alpha;
+    }
+    // Only the carried weapon and shield trail the sampled shoulders.
+    // Strikes, parries and get-ups read their authored pose immediately.
+    float follow(int joint,float dt)const{
+        if(!move()||!((joint>=6&&joint<=8)||(joint>=13&&joint<=15)))return 1;
+        const bool left=joint>=13;
+        const int link=joint-(left?13:6);
+        const float inertia=left?(shield?.9f:.08f):mass+.28f*weak;
+        const float seconds=.009f+link*.009f+inertia*(.008f+.011f*link);
+        return 1-expf(-fmaxf(0,dt)/seconds);
+    }
+    // Offsets in centimetres from the relaxed ready stance. Use the
+    // captured weight shift, never a second free-running animation clock.
+    V carry(bool left,float alpha,float forward,float side,float height)const{
+        if(!move()||alpha<=0)return {};
+        const float t=cap(alpha*2.8f),x=cap(forward,-12,12),y=cap(side,-6,6);
+        const float z=cap(height-(clip==6||clip==8?75.f:84.5f),-6,6);
+        if(left){
+            if(!shield)return V{-.22f*x-8,.6f*y-5,.54f*z-13}*t;
+            return V{.22f*x-4*running,.45f*y-2*running,.65f*z-6*running}*t;
+        }
+        return V{.30f*x-6*running+3*mass,.54f*y+3*running,
+            .68f*z+4*running-11*weak}*t;
+    }
+    static PerformanceCue actor(const Fighter& f,int variant,bool moving,float cycle){
+        if(!f.hp||f.mounted||f.dodge||f.headLost||f.hop)return {};
+        const auto& damage=f.trauma;
+        if(damage.falling()&&damage.contact>0){
+            // Clips 0..5 begin at ground contact. Blend toward the first
+            // position during descent and play forward on a successful recovery.
+            const int id=damage.orientation==2?4+variant%2:damage.orientation==3?2:
+                damage.orientation==4?3:damage.orientation;
+            const float land=cap(damage.fallTime/damage.contact);
+            const float rise=cap((damage.fallTime-damage.contact-damage.settle)/fmaxf(.01f,damage.rise));
+            const float blend=land*land*(3-2*land);
+            const float leave=f.prone()?1-rise:1-sq(sq(rise));
+            return {id,f.prone()?0:rise,blend*leave*.96f};
+        }
+        if(f.prone())return {};
+        if(f.swing>0&&f.throwing==Throw::None){
+            const int id=f.move==Bash?15:f.move==Thrust?13:f.move==Trip?14:
+                f.force>.65f?12:variant%2?10:11;
+            const float contact=id==13?.55f:.5f;
+            const float at=f.swing>.38f?contact*cap(1-(f.swing-.38f)/fmaxf(.01f,f.wind)):
+                contact+(1-contact)*cap(1-f.swing/.38f);
+            const float envelope=cap(at*6)*cap((1-at)*6);
+            return {id,at,envelope*(f.move==Thrust?.41f:.61f)};
+        }
+        if(!moving||f.held||f.stun||f.knock)return {};
+        const bool limp=f.slow||f.trauma.limp>.3f;
+        const int id=limp?(f.trauma.limp>.57f?8:6):f.speed>=3.6f?9:7;
+        const float jog=cap((f.speed-1.6f)/2.f);
+        PerformanceCue cue{id,cycle,limp?.82f:f.speed<1.6f?.84f:f.speed>=3.6f?.78f:.33f,true};
+        cue.running=jog*jog*(3-2*jog);
+        cue.mass=f.school==School::Hoplomachus||f.school==School::Retiarius?.94f:f.weapon?.76f:.30f;
+        cue.weak=cap(.69f*f.rightArmInjury+.31f*f.trauma.grip);
+        cue.shield=usesShield(f.school)&&!f.severed;
+        return cue;
+    }
+    static PerformanceCue spectator(int index,float beat,float cheer,float jeer){
+        const int id=cheer>.19f?16+(index%2)*2:jeer>.2f?19+(index%2):17;
+        return {id,beat,.36f+.51f*cap(fmaxf(cheer,jeer)),true};
+    }
+};
+} // namespace Sand

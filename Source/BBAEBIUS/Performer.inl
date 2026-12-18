@@ -7,6 +7,8 @@
 #include "GroomComponent.h"
 #include "Impact.inl"
 
+static UMaterialInterface* ArenaFinish(const TCHAR* Name);
+
 template<class T> static T* Island(const FString& Name){
     FString Base,Leaf;
     Name.Split(TEXT("/"),&Base,&Leaf,ESearchCase::CaseSensitive,ESearchDir::FromEnd);
@@ -15,15 +17,34 @@ template<class T> static T* Island(const FString& Name){
     return Item;
 }
 
+#include "ShieldBody.inl"
 struct FPerformer {
+    FShieldBody GroundShield;
+    FGearFeet Contacts;
     USkeletalMeshComponent* Skin=nullptr;
     UGroomComponent* Hair=nullptr;
+    UMaterialInstanceDynamic* Locks=nullptr;
     UCastMotion* Pose=nullptr;
+    struct FSource { FName Parent;FVector Offset=FVector::ZeroVector; };
+    FSource Wounds[5]{};
+    FVector ImpactLocation(int Zone,const Sand::Fighter& F,bool Right=false) const {
+        const auto& Socket=Wounds[Zone==Sand::Leg&&Right?4:Zone];
+        if(!Socket.Parent.IsNone())
+            return Skin->GetSocketTransform(Socket.Parent).TransformPosition(Socket.Offset);
+        if(Zone==Sand::Head)return Skin->GetSocketLocation(TEXT("head"))+WorldPoint(F.face)*.085;
+        if(Zone==Sand::Arm)return Skin->GetSocketLocation(TEXT("lowerarm_l"));
+        if(Zone==Sand::Leg)return Skin->GetSocketLocation(Right?TEXT("calf_r"):TEXT("calf_l"));
+        return FMath::Lerp(Skin->GetSocketLocation(TEXT("spine_01")),Skin->GetSocketLocation(TEXT("neck_01")),.57)+
+            WorldPoint(F.face)*.155;
+    }
     bool Extra=false,Foot=false;
     float Saddle=0;
     bool Fallen=false,Arm=false,Leg=false,OtherLeg=false,Head=false;
     int32 Style=-1,Equipment=0;
+    Sand::School Kit=Sand::School::Open;
+    bool Ally=false;
     float Pain=0,LastFlash=0,Cycle=0;
+    Sand::FootCadence Cadence;
     enum EAct { Idle,Walk,Jog,Run,Cut,Lunge,Heavy,Block,Roll,Hurt,Dash };
     void Init(UWorld* W,int32 Outfit){
         Style=Outfit;
@@ -57,6 +78,13 @@ struct FPerformer {
             Hair->SimulationSettings.bOverrideSettings=true;
             Hair->SimulationSettings.SolverSettings.bEnableSimulation=false;
             Hair->SetGroomAsset(Island<UGroomAsset>(TEXT("Cast/G_Portrait29")));
+            Hair->SetScatterSceneLighting(false);
+            if(auto* Fiber=ArenaFinish(TEXT("M_ArenaLocks"))){
+                Locks=UMaterialInstanceDynamic::Create(Fiber,Hair);
+                const int Slots=FMath::Max(1,Hair->GetNumMaterials());
+                for(int I=0;I<Slots;++I)Hair->SetMaterial(I,Locks);
+                UE_LOG(LogTemp,Display,TEXT("ARENA_GROOM strands=1 materials=%d"),Slots);
+            }
             Hair->RegisterComponent();
             Hair->AddTickPrerequisiteComponent(Skin);
         }
@@ -71,7 +99,7 @@ struct FPerformer {
             }
             for(auto N:Skin->GetMaterialSlotNames())UE_LOG(LogTemp,Display,TEXT("CAST SLOT %s"),*N.ToString());
         }
-        if(Style>=0){
+        {
             auto Dye=[this](const TCHAR* Slot,const TCHAR* Path,FLinearColor Tint){
                 int32 Part=Skin->GetMaterialIndex(Slot);
                 if(Part==INDEX_NONE)return;
@@ -79,13 +107,18 @@ struct FPerformer {
                 if(Surface)if(auto* MI=Skin->CreateDynamicMaterialInstance(Part,Surface))
                     MI->SetVectorParameterValue("Variation",Tint);
             };
-            int Portrait=Style>=10?(5*(Style-10)+3)%6:Style;
+            int Portrait=Style>=10?(5*(Style-10)+3)%6:FMath::Max(0,Style);
             FLinearColor Complexion[]={{.91f,.76f,.66f},{.74f,.54f,.47f},{.24f,.16f,.15f},
-                {.64f,.43f,.37f},{.49f,.32f,.27f},{.78f,.62f,.56f}};
+                {.64f,.43f,.37f},{.49f,.32f,.27f},{.52f,.39f,.31f}};
             FLinearColor Cloth[]={{.46f,.17f,.115f},{.86f,.65f,.38f},{.27f,.33f,.42f},
                 {.61f,.53f,.38f},{.31f,.13f,.145f},{.24f,.31f,.24f},{.93f,.91f,.79f}};
-            Dye(TEXT("Skin"),TEXT("/Game/BBAEBIUS/Generated/M_SkinShade.M_SkinShade"),Complexion[Portrait]);
-            Dye(TEXT("Weave"),TEXT("/Game/BBAEBIUS/Generated/M_ClothShade.M_ClothShade"),Cloth[Style%7]);
+            if(Style>=0)Dye(TEXT("Skin"),TEXT("/Game/BBAEBIUS/Generated/M_SkinShade.M_SkinShade"),Complexion[Portrait]);
+            const TCHAR* Linen=TEXT("/Game/BBAEBIUS/Generated/M_ClothShade.M_ClothShade");
+            Dye(TEXT("Weave"),Linen,(Equipment&8)?FLinearColor(.123f,.012f,.046f):Style<0?FLinearColor(.28f,.043f,.024f):Cloth[Style%7]);
+            if(!Extra){
+                Dye(TEXT("Shorts"),Linen,Style<0?FLinearColor(.205f,.042f,.022f):FLinearColor(.102f,.066f,.039f));
+                Dye(TEXT("Sash"),Linen,Style<0?FLinearColor(.38f,.075f,.028f):FLinearColor(.21f,.085f,.035f));
+            }
         }
         if(Style<10)Equip();
     }
@@ -94,25 +127,31 @@ struct FPerformer {
     int Pieces=0;
     void Weapons(const Sand::Fighter& F,const Sand::Fighter& Enemy,const Sand::Relic& ShieldDrop);
     UProceduralMeshComponent *CastHead=nullptr,*Sword=nullptr,*Shield=nullptr,*Helm=nullptr;
-    void Update(UWorld* W,const Sand::Fighter& F,int Costume,float Time,float Dt,bool Title,int Gear){
-        if(!Skin || Costume!=Style || Gear!=Equipment || (F.hp>0 && (Fallen || (Foot&&!F.ankle) || (Arm&&!F.severed)||(Leg&&!F.legLost)))){
+    void Update(UWorld* W,const Sand::Fighter& F,int Costume,float Time,float Dt,bool Title,int Gear,
+                const Sand::RideDrive& Balance={}){
+        if(!Skin || Costume!=Style || Gear!=Equipment || Kit!=F.school || Ally!=(F.slot>=5) || (F.hp>0 && (Fallen || (Foot&&!F.ankle) || (Arm&&!F.severed)||(Leg&&!F.legLost)))){
             if(Skin)Skin->GetOwner()->Destroy();
             bool InCrowd=Extra;float Height=Saddle;
             *this=FPerformer();Extra=InCrowd;Saddle=Height;
-            Equipment=Gear;
+            Equipment=Gear;Kit=F.school;Ally=F.slot>=5;
             Init(W,Costume);
         }
         if(Fallen)return;
         using namespace Sand;
         auto Face=WorldPoint(F.face).Rotation();
-        Skin->SetWorldLocationAndRotation(WorldPoint(F.p)+FVector(0,0,Saddle),Face);
+        // Leave the mounted root in place for the first frame of ragdoll.
+        // A forced dismount must not teleport a dying rider to the ground.
+        const bool OffHorse=F.hp<=0&&Pose->Seat>.5f;
+        if(!OffHorse)Skin->SetWorldLocationAndRotation(WorldPoint(F.p)+FVector(0,0,Saddle),Face);
         Pose->Crawl=F.trauma.low;
         Pose->Tilt=F.prone()?0:F.trauma.orientation==2?3.14159f:F.trauma.orientation==3?1.5708f:F.trauma.orientation==4?-1.5708f:0;
         Pose->Labor=F.trauma.fatigue+.65f*(1-F.breath*.01f);
         Pose->Flinch=F.trauma.dizzy;
         Pose->Crawl=Pose->Crawl*Pose->Crawl*(3-2*Pose->Crawl);
         Pose->Drag=sinf(Time*6.2f);
-        Pose->Seat=F.mounted?1.f:0.f;
+        const bool Seated=F.mounted&&F.hp>0&&!F.legLost&&!F.bothLegsLost&&!F.ankle;
+        Pose->Seat=Seated?1.f:0.f;
+        Pose->Drive=Seated?Balance:Sand::RideDrive{};
         Pose->Lean=Sand::cap(F.speed/15);
         auto Lose=[&](bool New,bool& Old,FName Bone){
             if(New&&!Old){Old=true;Separate(Bone,F.push);Skin->HideBoneByName(Bone,PBO_None);}
@@ -122,6 +161,8 @@ struct FPerformer {
         Lose(F.bothLegsLost,OtherLeg,"thigh_r");Lose(F.headLost,Head,"head");
         if(F.hp<=0){
             Fallen=true;
+            Pose->Body={};Pose->Cue={};
+            Pose->Weight=Pose->Stride=Pose->Flinch=0;
             Skin->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
             Skin->SetAllBodiesSimulatePhysics(true);
             Skin->SetSimulatePhysics(true);
@@ -138,12 +179,23 @@ struct FPerformer {
             Skin->SetAllPhysicsLinearVelocity(Push*(1.65*Drive)+Carry*.65+FVector(0,0,38));
             FName Bone=F.lastZone==Sand::Head&&!Head?"head":F.lastZone==Sand::Leg&&!OtherLeg?"thigh_r":"spine_01";
             Skin->AddImpulse(Push*(2.8*Drive)+FVector(0,0,40),Bone,true);
+            if(F.headLost||F.bothLegsLost){
+                // The pelvis drops first. Preserve momentum without driving missing joints.
+                Skin->AddImpulse(FVector(0,0,-145),TEXT("pelvis"),true);
+                if(!Leg)Skin->AddImpulse(-Skin->GetForwardVector()*56,TEXT("calf_l"),true);
+                if(!OtherLeg)Skin->AddImpulse(-Skin->GetForwardVector()*56,TEXT("calf_r"),true);
+            }
             UE_LOG(LogTemp,Display,TEXT("IMPACT bodies=%d sim=%d hip=%.2f"),Skin->Bodies.Num(),Skin->IsSimulatingPhysics("pelvis"),Skin->GetSocketLocation("pelvis").Z);
             return;
         }
         if(F.flash>LastFlash)Pain=.36f;
         LastFlash=F.flash;Pain=FMath::Max(0.f,Pain-Dt);
+        if(!Extra)Pose->Body=Sand::BodyReaction::derive(F,Time,Pain);
         float T=Time+(Style>=0?1.32f:0);
+        auto ShieldStep=Pose->Cue.guard;
+        const bool GuardRig=!Title&&(F.block||ShieldStep.weight>0)&&
+            Skin->GetSkeletalMeshAsset()->GetRefSkeleton().GetNum()==65;
+        ShieldStep.update(F,Dt,Pose->Takes[Block]->GetPlayLength(),Block,GuardRig,Pain);
         int Act=Idle;
         float U=-1;
         if(F.dodge){Act=dot(F.face,F.dashDir)>.4f?Roll:Dash;U=cap(1-F.dodge/.32f);}
@@ -153,7 +205,7 @@ struct FPerformer {
             U=F.swing?(F.swing>.38f?Contact*cap(1-(F.swing-.38f)/F.wind):Contact+(1-Contact)*cap(1-F.swing/.38f)):F.charging*.22f;
         }else if(Pain>0||F.stun||F.knock||F.broken){
             Act=Hurt;U=Pain>0?1-Pain/.36f:.55f+.07f*sinf(T*7);
-        }else if(F.block||F.recoil)Act=Block;
+        }else if((F.block&&!ShieldStep.moving)||F.recoil)Act=Block;
         else if(!F.mounted && F.speed>.12f)Act=F.speed<1.6f?Walk:F.speed<3.6f?Jog:Run;
         if(Pose->Current!=Act){
             Pose->From=Pose->At;Pose->Previous=Pose->Current;
@@ -161,29 +213,34 @@ struct FPerformer {
             if(Act>Run||Pose->Previous>Run)Cycle=0;
         }
         Pose->Mix=cap(Pose->Mix+Dt*(Act>=Cut?16:8));
-        float Span=Pose->Takes[Act]->GetPlayLength();
+        const float Span=Pose->Takes[Act]->GetPlayLength();
+        const bool Moving=Act>=Walk&&Act<=Run;
+        const float Rate=Cadence.rate(F,Dt,Span,Moving);
         if(U<0){
-            float Pace=Act>=Walk && Act<=Run?cap(F.speed/(Act==Walk?1.22f:Act==Jog?2.9f:5.65f),.65f,1.28f):1;
-            Cycle+=Dt*Pace/Span*(Act>=Walk&&Act<=Run&&dot(F.face,F.stride)<-.2f?-1:1);
-            Cycle-=floorf(Cycle);U=Cycle;
+            Cycle=FootCadence::advance(Cycle,Dt*Rate,F,Moving);U=Cycle;
+            // Both sides of a gait transition keep stepping. Freezing the
+            // outgoing foot for a whole blend used to stall each acceleration.
+            if(Moving&&Pose->Mix<1&&Pose->Previous>=Walk&&Pose->Previous<=Run)
+                Pose->From=Cycle*Pose->Takes[Pose->Previous]->GetPlayLength();
         }
-        Pose->At=cap(U)*Span;
-        const float Ready=(!Title && Act<=Run && !Leg && !Arm)?(Act==Idle?.96f:.68f):0;
-        Pose->Stride=FMath::FInterpConstantTo(Pose->Stride,F.mounted&&Act==Idle?1.f:Ready,Dt,Act>=Cut?15:5);
+        Pose->At=Act==Block&&ShieldStep.take==Block?ShieldStep.at:cap(U)*Span;
+        Pose->Cue=Title?Sand::PerformanceCue{}:Sand::PerformanceCue::actor(F,Style<0?0:Style,
+            F.speed>.12f&&Moving,Cycle);
+        Pose->Cue.guard=ShieldStep;
+        // Keep the weapon-side hand active after losing the shield arm.
+        // The shield-side solve independently checks the missing limb.
+        const float Ready=(!Title&&Act<=Run&&!F.block&&!Leg&&!F.prone()&&(!Extra||!Arm))?
+            (Act==Idle?.85f:Act==Walk?.61f:Act==Jog?.54f:.48f):0;
+        Pose->Stride=FMath::FInterpConstantTo(Pose->Stride,F.mounted&&Act==Idle?1.f:Ready,Dt,Act>=Cut||ShieldStep.moving?15:5);
         const bool Brace=!Arm && (F.block || F.recoil>.02f || (F.move==Bash && F.swing>.27f));
         const float LiftTarget=F.block?(F.guardZone==Sand::Head?19.f:F.guardZone==Sand::Leg?-44.f:0.f):0.f;
         Pose->GuardLift=FMath::FInterpConstantTo(Pose->GuardLift,LiftTarget,Dt,210.f);
         Pose->Weight=FMath::FInterpConstantTo(Pose->Weight,Brace?1.f-.24f*F.trauma.grip:0.f,Dt,Brace?18:6);
         Pose->Down=F.prone()?0:F.legLost?.43f:.23f*F.trauma.limp*(.5f+.5f*sinf(F.step));
+        if(Arm)Pose->Weight=0;
+        if(Pose->Body.oneLeg||Seated)Pose->Down=0;
         if(Extra)return;
-        float Grit=cap(Pain*3.4f+F.charging*.6f+F.swing*.32f),Blink=cap(1-fabsf(fmodf(T,3.78f)-2.21f)*13);
-        Skin->SetMorphTarget("BlinkR",cap(Blink+Grit*.65f));
-        Skin->SetMorphTarget("BlinkL",cap(Blink+Grit*.62f));
-        Skin->SetMorphTarget("JawOpen",.045f+(.04f+.09f*(1-F.breath*.01f))*(1+sinf(T*3))+Grit*.32f);
-        Skin->SetMorphTarget("ActCheek",Grit*.72f);
-        Skin->SetMorphTarget("ActCrease",.24f+Grit*.68f);
-        Skin->SetMorphTarget("ActNose",Grit*.65f);
         Skin->SetMorphTarget("Winter",Style<0?0:.84f);
-        for(FName N:{FName("ClaspL"),FName("ClaspR"),FName("FoldL"),FName("FoldR")})Skin->SetMorphTarget(N,.88f);
+        for(FName N:{FName("FoldL"),FName("FoldR")})Skin->SetMorphTarget(N,.88f);
     }
 };

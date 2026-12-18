@@ -8,8 +8,8 @@
 #include <cmath>
 #include <initializer_list>
 
-using namespace Sand;
-using Wake=SandWake;
+using Sand::Up;
+using Wake=Sand::SandWake;
 using Contact=Wake::Contact;
 
 static int trail(int hz,float distance,bool hoof,int kind) {

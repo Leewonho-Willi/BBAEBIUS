@@ -17,7 +17,7 @@ int main(){
                 if((G.b.p-G.a.p).len()>1.7f)Keys|=Sand::Forward;
                 if(G.level>=4 && G.b.swing>.38f && G.b.swing<.54f && G.distance()<2.5f)Keys|=Guard;
                 else if(G.distance()<3.2f&&G.a.freeToAct()&&!G.a.cool&&(G.level<4||G.b.swing<=.38f))Keys|=Light;
-            }else if(G.phase==Reward&&G.wait>1.3f)Keys=One;
+            }else if(G.phase==Reward&&G.wait>1.3f)Keys=One|ContinueRun;
             G.tick(1.f/hz,Keys);
         }
         assert(G.phase==Champion);

@@ -14,6 +14,9 @@ public:
 		V target{};
 		float halfWidth=.25f, halfHeight=.67f;
 		Capsule player{}, shield{}, horse{}, spear{};
+		// The opponent's weapon hand is often outside the torso ellipse.
+		Capsule arm{}, threat{};
+		bool keepPlayer=false;
 		float leftRoom=.9f, rightRoom=.9f, liftRoom=.55f;
 		bool rightShoulder=true, focus=true, manual=false, firstPerson=false;
 	};
@@ -46,9 +49,13 @@ public:
 			const float sign=f.rightShoulder?1.f:-1.f;
 			// First prefer a clear view, then the shortest safe translation.
 			for(int level=0;level<=7;++level) for(int k=0;k<=20;++k) {
-				const float dx=sign*(k%2?1.f:-1.f)*float((k+1)/2)/10;
-				const float dz=float(level)/10;
-				if((k==0 && level==0) || dx< -left || dx>right || dz>high) continue;
+				const float direction=sign*(k%2?1.f:-1.f);
+				const float limit=direction>0?right:left;
+				const float stepSize=float((k+1)/2)/10;
+				if((k==0 && level==0) || (k && stepSize-.09999f>limit)
+					|| (level && float(level-1)/10>=high)) continue;
+				const float dx=direction*fminf(stepSize,limit);
+				const float dz=fminf(float(level)/10,high);
 				const float d2=dx*dx+dz*dz;
 				if(best<=.12f && d2>=distance) continue;
 				const auto test=cam.measure(f,f.eye+cam.right*dx+cam.up*dz);
@@ -102,24 +109,47 @@ private:
 			const V center=project(p,depth);
 			const float w=f.halfWidth/depth,h=f.halfHeight/depth;
 			if(fabsf(center.x)+w>horizontal || fabsf(center.y)+h>vertical) return {false,0};
-			const std::array<Shadow,4> shapes={shadow(f.player,eye,depth),shadow(f.shield,eye,depth),
-				shadow(f.horse,eye,depth),shadow(f.spear,eye,depth)};
+			if(f.keepPlayer && f.player.radius>0) {
+				const V hero=f.player.b-eye;
+				if(fabsf(dot(hero,right))+.16f>dot(hero,front)*horizontal)return {false,0};
+			}
+			const std::array<Shadow,5> shapes={shadow(f.player,eye,depth),shadow(f.shield,eye,depth),
+				shadow(f.horse,eye,depth),shadow(f.spear,eye,depth),shadow(f.arm,eye,depth)};
+			auto hidden=[&](V point){
+				for(const auto& shape:shapes) if(shape.ra>0) {
+					const V delta=point-shape.a;
+					const float t=cap(dot(delta,shape.edge)*shape.inverse);
+					const V gap=delta-shape.edge*t;
+					if(dot(gap,gap)<=sq(shape.ra+(shape.rb-shape.ra)*t))return true;
+				}
+				return false;
+			};
 			int covered=0, total=0;
 			for(int row=-5;row<=5;++row) for(int col=-3;col<=3;++col) {
 				const float u=col/3.5f,v=row/5.5f;
 				if(u*u+v*v>1) continue;
 				++total;
 				const V point=center+V{w*u,h*v,0};
-				for(const auto& shape:shapes) if(shape.ra>0) {
-					const V delta=point-shape.a;
-					const float t=cap(dot(delta,shape.edge)*shape.inverse);
-					const V gap=delta-shape.edge*t;
-					if(dot(gap,gap)<=sq(shape.ra+(shape.rb-shape.ra)*t)) {
-						++covered; break;
-					}
+				covered+=int(hidden(point));
+			}
+			const float torso=float(covered)/total;
+			if(f.threat.radius<=0)return {true,torso};
+			int blocked=0;
+			for(int j=0;j<3;j++){
+				const V arm=mix(f.threat.a,f.threat.b,.5f*j)-eye;
+				const float d=dot(arm,front);
+				if(d<=.04f)return {true,torso};
+				const V grip=project(arm,d);
+				const float r=f.threat.radius/d;
+				if(fabsf(grip.x)+r>horizontal||fabsf(grip.y)+r>vertical)return {false,0};
+				for(int i=0;i<5;i++){
+					const V point=grip+(i?dir((i-1)*Tau*.25f)*r:V{});
+					blocked+=int(hidden(point));
 				}
 			}
-			return {true,float(covered)/total};
+			// Prefer a clean hand silhouette, without sacrificing the torso
+			// if the wall prevents any unobstructed composition.
+			return {true,torso+(1-torso)*.60f*(blocked/15.f)};
 		}
 	};
 };

@@ -1,6 +1,9 @@
+#include "GalleryActors.inl"
+
 // Indexed geometry per seating sector. The shader moves shoulders, hands and
 // heads at independent phases. Upper terraces use the same portrait atlas.
 struct FGallery{
+    FGalleryActors Actors;
     using Wave=Sand::CrowdWave;
     UMaterialInstanceDynamic* Fabric[Wave::Sectors]={};
     using Pose=std::array<float,Wave::KindCount>;
@@ -97,6 +100,7 @@ struct FGallery{
         Ring({1,0,H+35},{1,0,H+36},6,.01,Hair,10,1,1);
     }
     void Build(AActor* Stage){
+        if(Actors.Build(Stage))return;
         using namespace Sand;
         auto* Mat=LoadObject<UMaterialInterface>(nullptr,TEXT("/Game/BBAEBIUS/Generated/M_GalleryWave.M_GalleryWave"));
         if(!Mat){
@@ -106,21 +110,23 @@ struct FGallery{
         Dice D;int Total=0;
         for(int Sector=0;Sector<Wave::Sectors;Sector++){
             Fabric[Sector]=UMaterialInstanceDynamic::Create(Mat,Stage);
-            for(int Row=0;Row<12;Row++)for(int Seat=0;Seat<38;Seat++){
-                // Preserve the original occupancy and random stream, then
-                // fit the occupied seats to the actual stonework in Forum.
-                const double Slot=Seat+(Row%2)*.43+D.roll()*.21;
-                const double Layout=Tau*(Sector*38+Slot)/836.;
-                if(D.roll()<.21f||FMath::Abs(FMath::Sin(Layout*13))<.13)continue;
-                const double Angle=gallerySeatAngle(Sector,Slot/38.);
-                FVector Out(FMath::Cos(Angle),FMath::Sin(Angle),0);
-                Origin=Out*(12300+Row*74)+FVector(0,0,20+Row*46);
-                Phase=FMath::FloorToDouble(Angle*1000)+D.roll()*.99;
-                F=(-Out).RotateAngleAxis(43*D.roll()-21,FVector::UpVector);
-                R=FVector::UpVector^F;
-                Scale=.865+D.roll()*.225;
-                Tier=Wave::tierForRow(Row);
-                Person(D,int(D.roll()*6));++Total;
+            for(int Band=0;Band<3;Band++){
+                const auto& Plan=Cavea[Band];
+                for(int Row=0;Row<Plan.rows;Row++){
+                    Tier=AudienceSeats::tierFor(Band,Row);
+                    for(int Seat=0;Seat<Plan.seats;Seat++){
+                        if(passage(Band,Row,Seat)||D.roll()<.083f)continue;
+                        const double Angle=AudienceSeats::galleryAngle(Band,Sector,Row,Seat,D.roll()*.21);
+                        if(AudienceSeats::reserved(Band,Row,Angle))continue;
+                        FVector Out(FMath::Cos(Angle),FMath::Sin(Angle),0);
+                        Origin=Out*Plan.distance(Row)+FVector(0,0,Plan.height(Row));
+                        Phase=FMath::FloorToDouble(Angle*1000)+D.roll()*.99;
+                        F=(-Out).RotateAngleAxis(43*D.roll()-21,FVector::UpVector);
+                        R=FVector::UpVector^F;
+                        Scale=.885+D.roll()*.213;
+                        Person(D,int(D.roll()*6));++Total;
+                    }
+                }
             }
             auto* Part=NewObject<UProceduralMeshComponent>(Stage);
             Part->SetCollisionEnabled(ECollisionEnabled::NoCollision);
@@ -133,7 +139,8 @@ struct FGallery{
         P.Empty();N.Empty();Index.Empty();Motion.Empty();UV.Empty();Seating.Empty();Palette.Empty();
         UE_LOG(LogTemp,Display,TEXT("GALLERY spectators=%d sectors=%d tiers=%d"),Total,Wave::Sectors,Wave::Tiers);
     }
-    void React(float Seconds,const Sand::Spectacle& S){
+    void React(float Seconds,const Sand::Spectacle& S,const Sand::Game& G){
+        if(Actors.Active){Actors.React(Seconds,S,G);return;}
         static const FName Names[Wave::Tiers]={TEXT("Tier0"),TEXT("Tier1"),TEXT("Tier2"),TEXT("Tier3"),TEXT("Tier4")};
         static const FName PrevNames[Wave::Tiers]={TEXT("PrevTier0"),TEXT("PrevTier1"),TEXT("PrevTier2"),TEXT("PrevTier3"),TEXT("PrevTier4")};
         auto Color=[](const Pose& L){

@@ -80,14 +80,14 @@ static void match() {
 	g.climate.bolt=0;
 	g.b.hp=0; g.tick(.01f,0); q.update(g,.01);
 	assert(g.phase==Reward && q.count()==1 && q.line(0)->kind==K::Equipment);
-	g.wait=1; g.tick(.01f,One); q.update(g,.01);
+	g.wait=1; g.tick(.01f,One|ContinueRun); q.update(g,.01);
 	assert(g.level==2 && g.upgrades[0]==1 && !q.count());
 	g.level=FinalRound; g.round(); q.update(g,0);
 	g.b.hp=0; g.tick(.01f,0); q.update(g,.01);
 	assert(g.phase==Champion && q.line(0)->kind==K::Crown);
 	g.wait=1; g.tick(.01f,ContinueRun); q.update(g,.01);
 	assert(g.endless && g.phase==Reward && q.count()==2 && q.line(1)->kind==K::Endless);
-	g.tick(.01f,Two); q.update(g,.01);
+	g.tick(.01f,0);g.tick(.01f,Three|ContinueRun); q.update(g,.01);
 	assert(g.level==FinalRound+1 && q.count()==0);
 	g.a.hp=0; g.tick(.01f,0); q.update(g,.01);
 	assert(g.phase==Defeat && q.line(0)->kind==K::Defeat);

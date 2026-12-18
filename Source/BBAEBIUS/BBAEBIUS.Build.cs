@@ -9,10 +9,14 @@ public class BBAEBIUS : ModuleRules
         // Keep DLSS out of the editor DLL import table, including on a relocated PC.
         bool DLSS = target.Type == TargetType.Game && target.Platform == UnrealTargetPlatform.Win64 && System.IO.File.Exists(
             System.IO.Path.Combine(ModuleDirectory,"..","..","Plugins","RTX","DLSS","DLSS.uplugin"));
-        RuntimeDependencies.Add("$(ProjectDir)/Source/Studio/Foley/Close.fol", StagedFileType.UFS);
         PrivateDefinitions.Add("ARENA_DLSS="+(DLSS?"1":"0"));
         if(DLSS)PrivateDependencyModuleNames.Add("DLSSBlueprint");
+        if (target.Type == TargetType.Game)
+            RuntimeDependencies.Add("$(TargetOutputDir)/Close.fol",
+                System.IO.Path.Combine(ModuleDirectory, "..", "Studio", "Foley", "Close.fol"),
+                StagedFileType.NonUFS);
         PrivateDependencyModuleNames.AddRange(new[] { "MediaAssets", "AudioMixer", "Slate" });
+        PrivateDependencyModuleNames.AddRange(new[] { "MeshDescription", "StaticMeshDescription" });
         PublicDependencyModuleNames.AddRange(new[] {
             "Core", "CoreUObject", "Engine", "InputCore", "SlateCore","PhysicsCore","HairStrandsCore","Niagara","AnimationCore", "ProceduralMeshComponent"
         });

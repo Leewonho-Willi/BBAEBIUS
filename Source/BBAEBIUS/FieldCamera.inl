@@ -1,9 +1,104 @@
+#include "ShieldSight.h"
+#include "MotionComfort.h"
+
 // The player owns yaw, pitch, shoulder, view distance and lens.
 // Only the height of the support follows the animated pose.
 struct FFieldCamera{
     float Distance=248.f,Shoulder=1.f,Bank=0.f,Height=158.f;
     bool Fresh=true,First=false;
     int Mode=0;
+    FVector2D GateOffset=FVector2D::ZeroVector;
+    Sand::ShieldSight Sight;
+    Sand::MotionComfort Motion;
+    float Manual=0;
+    void Correction(const Sand::Game& G,const FPerformer& Hero,const FPerformer& Rival,UWorld* World,float Dt,
+            float Aspect,FVector& Eye,FVector& Aim,float& Lens){
+        const auto& A=G.a;
+        GateOffset=FVector2D::ZeroVector;
+        if(First||G.phase!=Sand::Fight||G.entry.holding()||G.freeLook){
+            Sight.reset();Motion.reset();return;
+        }
+        const FVector Ray=(Aim-Eye).GetSafeNormal();
+        const FVector Right=(FVector::UpVector^Ray).GetSafeNormal();
+        const FVector Up=Ray^Right;
+        auto Point=[](FVector P){return Sand::V{float(P.X*.01),float(P.Y*.01),float(P.Z*.01)};};
+        auto Room=[&](FVector P,FVector V,double Max){
+            FHitResult Hit;
+            FCollisionQueryParams Query;
+            Query.AddIgnoredActor(Hero.Skin->GetOwner());
+            if(World->SweepSingleByChannel(Hit,P,P+V*Max,FQuat::Identity,ECC_Camera,
+                FCollisionShape::MakeSphere(8.f),Query))return FMath::Max(0.,Max*Hit.Time-2.);
+            return Max;
+        };
+        const auto Front=Point(Ray*100);
+        const auto Rel=G.b.p-A.p;
+        const bool InFront=Sand::dot(Rel.unit(),G.forward())>.72f;
+        const float Near=Sand::cap((6-G.distance())*.25f);
+        const bool Guard=A.block||Hero.Pose->Weight>.1f;
+        Manual=FMath::Max(0.f,Manual-Dt);
+        Sand::ShieldSight::Frame F;
+        F.eye=Point(Eye);F.forward=Front;
+        F.horizontalFov=2.f*atanf(tanf(Lens*Sand::Tau/720.f)*FMath::Clamp(Aspect,1.25f,2.5f)/1.77778f);
+        F.aspect=Aspect;
+        F.target=G.b.p+Sand::Up*(G.b.prone()?.44f:1.24f);
+        F.halfHeight=G.b.prone()?.22f:.46f;
+        F.halfWidth=.27f;
+        auto Joint=[&](FName Name){return Point(Hero.Skin->GetSocketLocation(Name));};
+        F.player={Joint("pelvis"),Joint("head"),.31f};
+        F.keepPlayer=true;
+        F.arm={Joint("upperarm_r"),Joint("hand_r"),.13f};
+        if(Hero.Sword&&Hero.Sword->IsVisible()&&Hero.Sword->GetAttachParent()==Hero.Skin){
+            Sand::FallingBlade::Frame Weapon;
+            Sand::FallingBlade::weapon(Weapon,Hero.Kit,A.weapon!=0);
+            const auto Edge=FFallingWeapon::Transform(Hero.Sword->GetComponentTransform(),Weapon.blade);
+            F.spear={Joint("hand_r"),Edge.b,Edge.radius};
+        }
+        if(Rival.Skin&&G.b.hp>0&&!G.b.prone()&&InFront){
+            F.threat={Point(Rival.Skin->GetSocketLocation("lowerarm_r")),
+                Point(Rival.Skin->GetSocketLocation("hand_r")),.105f};
+        }
+        if(Hero.Shield&&!Hero.GroundShield.Released&&A.canBlock()&&Hero.Shield->IsVisible()){
+            FVector Grip=Hero.Shield->GetComponentLocation()+Hero.Shield->GetUpVector()*8;
+            F.shield={Point(Grip),Point(Grip),.354f};
+        }
+        if(A.mounted){
+            F.horse={A.p+Sand::Up*1.18f,A.p+A.face*1.24f+Sand::Up*1.86f,.36f};
+        }
+        F.rightShoulder=Shoulder>0;
+        F.focus=InFront&&(G.focused||Guard||Near>0||A.mounted);
+        F.manual=Manual>0;
+        // Stay on the chosen shoulder. Only a translation is allowed, and
+        // its path is re-tested diagonally after the visibility search.
+        const float Boom=Distance+(A.mounted?75.f:0.f);
+        const double MaxSide=FMath::Min(85.,Boom*.64-FMath::Min(84.f,Boom*.34f));
+        F.leftRoom=Shoulder>0?0:float(Room(Eye,-Right,MaxSide)*.01);
+        F.rightRoom=Shoulder<0?0:float(Room(Eye,Right,MaxSide)*.01);
+        F.liftRoom=float(Room(Eye,Up,51)*.01);
+        const auto Result=Sight.step(F,Dt);
+        Sand::MotionComfort::Input Cue;
+        Cue.yaw=G.yaw;Cue.pitch=G.elevation;Cue.phase=A.step;
+        Cue.sprint=Sand::cap((A.speed-3.2f)/4);
+        Cue.mounted=A.mounted?1.f:0.f;Cue.sideways=Sand::dot(A.stride,G.forward().right());
+        Cue.hit=Sand::cap(A.flash*5);Cue.thunder=Sand::cap(G.climate.thunder);
+        Cue.reduction=.67f;
+        const auto FX=Motion.step(Dt,Cue);
+        FVector Offset=WorldPoint(Result.offset)+100.*(Ray*FX.localShift.x+Right*FX.localShift.y+Up*FX.localShift.z);
+        if(Offset.SizeSquared()>.01){
+            const FVector Towards=Offset.GetSafeNormal();
+            Offset=Towards*Room(Eye,Towards,Offset.Size());
+            Eye+=Offset;Aim+=Offset;
+            // Recenter the fighters in screen space. This only cancels
+            // part of the added parallax, never the user's shoulder choice.
+            const double Scale=Boom*tanf(.5f*F.horizontalFov);
+            const FVector Delta=WorldPoint(Result.offset);
+            if(Scale>1.&&Delta.SizeSquared()>.01){
+                const double Actual=FMath::Clamp((Delta|Offset)/Delta.SizeSquared(),0.,1.);
+                GateOffset.X=FMath::Clamp(-.85*Actual*(Delta|Right)/Scale,-.32,.32);
+                GateOffset.Y=FMath::Clamp(-.83*Actual*(Delta|Up)*Aspect/Scale,-.26,.26);
+            }
+        }
+        Bank=FX.roll;Lens+=FX.fovDelta;
+    }
     void Controls(bool Toggle,int Wheel){
         if(Toggle){
             Mode=(Mode+1)%4;
@@ -21,6 +116,7 @@ struct FFieldCamera{
         }
     }
     void Frame(const Sand::Game& G,float Dt,const FVector& Head,float Saddle,FVector& Eye,FVector& Look,float& Lens){
+        if(Fresh){Sight.reset();Motion.reset();Manual=0;}
         const auto& A=G.a;
         const FVector Z=FVector::UpVector;
         const FVector Base=WorldPoint(A.p),Front=WorldPoint(G.forward())*.01;
@@ -38,8 +134,8 @@ struct FFieldCamera{
             Lens=91.f;
         }else{
             const float Length=Distance+(A.mounted?75.f:0.f);
-            FVector Anchor=Base+Z*(Height+8.f);
-            FVector Arm=-Ray*Length+Side*(Shoulder*FMath::Min(53.f,Length*.27f));
+            FVector Anchor=Base+Z*(Height+13.f);
+            FVector Arm=-Ray*Length+Side*(Shoulder*FMath::Min(84.f,Length*.34f));
             float Ratio=1.f;
             if(Arm.Z<0)Ratio=FMath::Clamp(float((Anchor.Z-23.)/-Arm.Z),0.f,1.f);
             // Stop the boom inside the arena wall. Never rotate the view to compensate.

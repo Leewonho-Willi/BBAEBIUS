@@ -1,9 +1,12 @@
 #include "Components/PointLightComponent.h"
+#include "../../BBAEBIUS/ForumArt.inl"
 
 // Standalone art pass for the west vomitorium. The portcullis uses local
 // coordinates so only its transform changes when the counterweights turn.
 struct FWestGate {
     UProceduralMeshComponent* Grille=nullptr;
+    UProceduralMeshComponent* Leaves[2]={};
+    Sand::ParadeLeaf Joints[2];
     UPointLightComponent* Lamps[4]={};
     AActor* Frame=nullptr;
     void Build(UWorld* World){
@@ -18,15 +21,12 @@ struct FWestGate {
             M.Block(FVector(A,B,C),X*(L*.5),Y*(W*.5),Z*(H*.5));
         };
         auto Span=[&](FMasonry& M,double From,double To,double Width,double Depth,double Rise,int Parts){
-            for(int I=0;I<Parts;++I){
-                const double D=UE_DOUBLE_PI/Parts;
-                const double A=D*(I+.5);
-                const FVector Radial=Y*FMath::Cos(A)+Z*FMath::Sin(A);
-                const FVector Tangent=Z*FMath::Cos(A)-Y*FMath::Sin(A);
-                FVector Mid=X*((From+To)*.5)+Z*Rise+Radial*(Width+Depth*.5);
-                M.Block(Mid,X*((To-From)*.5),Tangent*((Width+Depth*.55)*FMath::Tan(D*.5)),Radial*(Depth*.5));
-            }
+            LayStoneArch(M,Tile,X*((From+To)*.5)+Z*Rise,X,Y,Width,Depth,(To-From)*.5,Parts,4.);
         };
+        using namespace ArenaStory::ForumArt;
+        Sand::Mesh Lamp,Insignia;
+        const auto Mount=Sand::arenaBrazier(Lamp,false,false);
+        Sand::signifer(Insignia,false);
         // The first gate faces the morning light. Behind it the top of
         // the grille slides into a boxed stone housing.
         FRandomStream Stone(23571);
@@ -53,12 +53,17 @@ struct FWestGate {
             for(int L=0;L<2;L++){
                 const int K=L*2+(Sign>0);
                 const double A=-11600+L*615;
-                Box(Bronze,A,Sign*315,178,12,49,9);
-                Box(Bronze,A,Sign*301,188,26,24,17);
-                Box(Iron,A,Sign*301,198,33,31,4);
+                // The flame card, light and fire socket share one origin.
+                const FVector Fire=WorldPoint(flame(K));
+                const FVector Shelf=Fire-WorldPoint(Mount.fire);
+                Box(Bronze,A,Sign*301,Shelf.Z-3.,62,66,6);
+                Box(Iron,A,Sign*332,Shelf.Z-20.,18,14,57);
+                Iron.Block(FVector(A,Sign*313.,Shelf.Z-24.),X*4.,Y*4.,Z*19.-Y*(Sign*19.));
+                auto* Bowl=ForumPiece(Root,Lamp);
+                Bowl->SetWorldLocation(Shelf);
                 auto* Flame=NewObject<UPointLightComponent>(Frame);
                 Flame->SetMobility(EComponentMobility::Movable);
-                Flame->SetWorldLocation(FVector(A,Sign*283,220));
+                Flame->SetWorldLocation(Fire+Z*18.-Y*(Sign*18.));
                 Flame->SetLightColor(FLinearColor(1.f,.33f,.082f));
                 Flame->SetAttenuationRadius(530.f);
                 Flame->SetSourceRadius(22.f);
@@ -74,45 +79,44 @@ struct FWestGate {
             }
             // Oak weapon racks with worn bronze collars.
             for(int J:{-1,1}){
-                Box(Iron,-11500+J*89,Sign*310,68,14,16,133);
-                Box(Bronze,-11500+J*89,Sign*310,121,19,19,18);
+                Box(Iron,-11425+J*89,Sign*310,68,14,16,133);
+                Box(Bronze,-11425+J*89,Sign*310,121,19,19,18);
             }
             for(int I=0;I<4;++I){
-                FVector A(-11562+I*39,Sign*313,115);
+                FVector A(-11487+I*39,Sign*313,115);
                 FVector Axis=(Z+Y*(.079*Sign)+X*(.12-I*.04)).GetSafeNormal();
                 Wood.Block(A,X*2.,Y*2.,Axis*118);
                 Iron.Block(A+Axis*124,X*3.,Y*1.3,Axis*11);
             }
-            Box(Wood,-11501,Sign*309,114,207,9,14);
-            // Copper sconces and the small forged braces under each lamp.
-            for(int L=0;L<2;++L){
-                double A=-11600+L*615;
-                Box(Iron,A,Sign*332,166,18,14,58);
-                Iron.Block({A,Sign*317.,164},X*4.,Y*4.,Z*17.-Y*(Sign*16.));
-                for(int K=0;K<16;++K){
-                    double B=K*UE_DOUBLE_PI/8.;
-                    FVector Normal=X*FMath::Cos(B)+Y*FMath::Sin(B);
-                    FVector Circular=Z^Normal;
-                    Bronze.Block(FVector(A,Sign*301.,199.)+Normal*17.,Normal*1.5,Circular*3.6,Z*4.);
-                    if(!(K%2))Iron.Block(FVector(A,Sign*301.,206.)+Normal*17.,Normal*1.1,Circular*1.1,Z*7.);
-                }
-            }
+            Box(Wood,-11426,Sign*309,114,207,9,14);
+            Box(Lime,-11101,Sign*279,1.,69,69,8);
+            auto* Standard=ForumPiece(Root,Insignia);
+            Standard->SetWorldLocationAndRotation(FVector(-11101.,Sign*279.,5.),FRotator(0.,-90.*Sign,0.));
+            // Raise only the outer vestibule to accommodate the unscaled
+            // 5.8 m oak leaves and their swept rear braces.
+            Box(Brick,-10668,Sign*376,424,180,74,152);
+            Box(Lime,-10622,Sign*330,399,64,40,214);
+            Box(Tile,-10622,Sign*329,487,79,62,23);
+            Box(Bronze,-10622,Sign*299,480,80,4,6);
+            for(double H:{72.,279.,510.})Box(Iron,-10753,Sign*291,H,10,70,10);
             Box(Iron,-10800,Sign*302,242,55,30,484);
         }
         // Vault, ribs and contrasting keystone blocks.
-        Span(Brick,-11900,-10580,338,40,285,30);
-        for(int I=0;I<5;++I)Span(Lime,-11876+307*I,-11824+307*I,309,38,285,25);
-        Span(Tile,-10602,-10572,300,61,275,29);
-        Box(Tile,-10570,0,605,69,73,89);
-        Box(Bronze,-10531,0,606,11,55,52);
+        Span(Brick,-11900,-10831,338,40,285,31);
+        for(int I=0;I<4;++I)Span(Lime,-11876+307*I,-11824+307*I,309,38,285,25);
+        Span(Brick,-10769,-10580,338,40,500,31);
+        Span(Lime,-10654,-10596,309,38,500,25);
+        Span(Tile,-10602,-10572,300,61,500,29);
+        Box(Tile,-10570,0,830,69,73,89);
+        Box(Bronze,-10531,0,831,11,55,52);
         for(int Side:{-1,1}){
             Box(Lime,-10800,Side*312,292,89,64,584);
         }
-        Box(Lime,-10800,0,588,104,720,178);
+        Box(Lime,-10800,0,588,84,720,178);
         Box(Iron,-10800,0,491,69,669,28);
         // Recessed lintel and guides conceal the raised grille from the arena.
         for(int Sign:{-1,1}){
-            Box(Brick,-10800+Sign*48,0,752,34,646,354);
+            Box(Brick,-10800+Sign*48,0,759,34,646,340);
             Box(Tile,-10800+Sign*48,0,937,51,694,28);
             Box(Iron,-10800+Sign*76,0,704,19,656,26);
         }
@@ -124,6 +128,21 @@ struct FWestGate {
             for(double H:{27.,221.,410.})Box(Gate,-10,N*31,H,7,10,10);
         }
         for(double H:{27.,221.,410.})Box(Gate,-4,0,H,13,591,15);
+        // V2 uses the hinge shafts as the invariant part of each side.
+        // Bake the closed planks, straps and ring relative to the hinge once.
+        Sand::ParadeDoor Portal;
+        Sand::paradeDoor(Portal);
+        for(int I=0;I<2;++I){
+            const auto& Leaf=I?Portal.right:Portal.left;
+            Joints[I].pivot=Leaf.pivot;
+            auto* Pins=ForumPiece(Root,Leaf.hinges);
+            Pins->SetWorldLocationAndRotation(WorldPoint(west({})),FRotator(0.,180.,0.));
+            Sand::Mesh Oak,Hardware;
+            moving(Oak,Hardware,Leaf);
+            Leaves[I]=OakPortal(Root,Oak,Hardware);
+            Leaves[I]->SetMobility(EComponentMobility::Movable);
+            Leaves[I]->SetWorldLocationAndRotation(WorldPoint(west(Leaf.pivot)),FRotator(0.,180.,0.));
+        }
         Lime.Build(Frame,TEXT("Surfaces/M_Stone"));
         Brick.Build(Frame,TEXT("Surfaces/M_Brick"));
         Tile.Build(Frame,TEXT("Surfaces/M_Stone"));
@@ -142,6 +161,10 @@ struct FWestGate {
         if(!Frame)return;
         Frame->SetActorHiddenInGame(!Enabled);
         Grille->SetWorldLocation({-10800,0,Lift*100.});
+        for(int I=0;I<2;++I){
+            const auto Angle=ArenaStory::ForumArt::yaw(Joints[I],Lift);
+            Leaves[I]->SetWorldRotation(FRotator(0.,FMath::RadiansToDegrees(Angle),0.));
+        }
         for(int I=0;I<4;++I){
             const float Wave=.75f+.08f*FMath::Sin(Time*11.f+I)+.04f*FMath::Sin(Time*17.3f-I);
             Lamps[I]->SetIntensity(Enabled?2700.f*Wave:0.f);

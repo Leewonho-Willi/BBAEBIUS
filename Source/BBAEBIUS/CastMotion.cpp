@@ -2,12 +2,111 @@
 #include "Animation/AnimInstanceProxy.h"
 #include "Animation/AnimSequence.h"
 #include "Animation/AnimationPoseData.h"
+#include "Components/SkeletalMeshComponent.h"
+#include "Engine/SkeletalMesh.h"
+#include "Materials/MaterialInterface.h"
+#include "Materials/MaterialInstanceDynamic.h"
+#include "Misc/PackageName.h"
+#include "Misc/CommandLine.h"
+#include "ProceduralMeshComponent.h"
+#include "TwoBoneIK.h"
+#include "Sandal.inl"
+#include "GroundPose.inl"
+#include "LandingPose.h"
+#include "PerformancePose.inl"
+
+void FTreadBinding::Set(USkeletalMeshComponent* Rider,USkeletalMeshComponent* Source,float Heading){
+    check(IsInGameThread());
+#if !UE_BUILD_SHIPPING
+    // At the handoff to the next frame, compare the last evaluated boots in
+    // component space to the exact tread samples seen by their worker.
+    static const bool Inspect=FParse::Param(FCommandLine::Get(),TEXT("ArenaStoryCheck"))
+        ||FParse::Param(FCommandLine::Get(),TEXT("ArenaTour"));
+    if(Inspect&&Horse.IsValid()&&Rider&&!Rider->IsRunningParallelEvaluation()){
+        const auto* Actor=Cast<UCastMotion>(Rider->GetAnimInstance());
+        if(Actor&&Actor->Evaluated.Valid&&Actor->Seat>.5f){
+            for(int I=0;I<2;++I){
+                const auto Foot=Rider->GetSocketTransform(I?TEXT("foot_l"):TEXT("foot_r"),RTS_Component);
+                const double Gap=(Foot.TransformPosition(FTreadPose::Ball())-Actor->Evaluated.Bearing[I]).Size();
+                ++Samples;TotalGap+=Gap;MaxGap=FMath::Max(MaxGap,Gap);
+            }
+        }
+        if(Samples&&(Samples%64==0||Source!=Horse.Get()))
+            UE_LOG(LogTemp,Display,TEXT("ARENA_TREAD samples=%d mean_cm=%.3f max_cm=%.3f"),
+                Samples,TotalGap/Samples,MaxGap);
+    }
+    if(Source!=Horse.Get()){Samples=0;TotalGap=MaxGap=0;}
+#endif
+    if(Source==Horse.Get())return;
+    if(Horse.IsValid())Rider->RemoveTickPrerequisiteComponent(Horse.Get());
+    Horse.Reset();
+    Adjustable=false;
+    if(!Source||!Source->GetSkeletalMeshAsset())return;
+    for(int J=0;J<6;J++){
+        int Index=Source->GetBoneIndex(Bones[J]);
+        if(Index<0)return;
+        Bind[J]=FTransform(Source->GetSkeletalMeshAsset()->GetComposedRefPoseMatrix(Index)).Inverse();
+    }
+    Front=FRotator(0,Heading,0).Vector();
+    Right=FVector::UpVector^Front;
+    if(auto* Mounted=Cast<UCastMotion>(Source->GetAnimInstance()))Adjustable=Mounted->RaisedTack;
+    Horse=Source;
+    Rider->AddTickPrerequisiteComponent(Source);
+}
+
+FTreadPose FTreadBinding::Read(USkeletalMeshComponent* Rider)const{
+    check(IsInGameThread());
+    FTreadPose Result;
+    Result.Adjustable=Adjustable;
+    auto* Source=Horse.Get();
+    if(!Source||!Rider)return Result;
+    if(Source->IsRunningParallelEvaluation())Source->HandleExistingParallelEvaluationTask(true,true);
+    // Mean skin weights and bearing surface of the steel treads, measured
+    // from the rigged GLB. The horse has finished the current pose before
+    // the rider's animation proxy snapshots both positions.
+    const FTransform Local=Source->GetComponentTransform().GetRelativeTransform(Rider->GetComponentTransform());
+    FTransform Skin[6];
+    for(int J=0;J<6;J++)Skin[J]=Bind[J]*Source->GetSocketTransform(Bones[J],RTS_Component);
+    auto Shift=[&](int Bone,Sand::RiderOffset P){
+        const FVector Rest=Front*P.forward+Right*P.right+FVector::UpVector*P.up;
+        const FVector Delta=Skin[Bone].TransformPosition(Rest)-Rest;
+        return Sand::RiderOffset{float(Delta|Front),float(Delta|Right),float(Delta.Z)};
+    };
+    // Stable moves the component 72 cm plus the smoothed bounce.
+    const float Bob=float(-Local.GetTranslation().Z-Sand::SaddleFit::Origin);
+    Result.Support=Sand::SaddleMotion::warHorse(Bob,
+        [&](auto P){return Shift(0,P);},[&](auto P){return Shift(1,P);});
+    if(!Result.Support.valid())return FTreadPose{};
+    for(int I=0;I<2;I++){
+        const FVector Rest=Right*(I?-36.91:36.91)+Front*2.43+FVector::UpVector*Sand::SaddleFit::Tread;
+        const int Joints[]={0,1,I?4:2,I?5:3};
+        constexpr double Weights[]={.456,.5076,.0209,.0155};
+        FVector Point(0,0,0);
+        for(int K=0;K<4;K++)Point+=Skin[Joints[K]].TransformPosition(Rest)*Weights[K];
+        Result.Bearing[I]=Local.TransformPosition(Point)+FVector::UpVector*Sand::SaddleFit::lift(Adjustable);
+        if(Result.Bearing[I].ContainsNaN()||Result.Bearing[I].SizeSquared()>10000.)return FTreadPose{};
+    }
+    Result.Valid=true;
+    return Result;
+}
 
 struct FCastProxy final : FAnimInstanceProxy {
+    TUniquePtr<FGroundPose> Footwork;
+    Sand::BodyReaction Body;
+    Sand::LandingMotion Landing;
+    Sand::LandingPose SupportPose;
+    FMeasuredPose Measured;
+    FReinPose Rein;
+    FTreadPose Treads;
+    Sand::RiderBalance Balance;
+    Sand::RiderPose Rider;
     int32 Branch=INDEX_NONE;
     TArray<FTransform> Frozen;
     UAnimSequence* A=nullptr;
     UAnimSequence* B=nullptr;
+    UAnimSequence* GuardTake=nullptr;
+    Sand::GuardStride ShieldStep;
+    float Oath=0,SealHand=0,SealLift=0;
     float TimeA=0,TimeB=0,T=0,Down=0,Brace=0,GuardLift=0,Ready=0,Seat=0,Lean=0,Crawl=0,Drag=0,Tilt=0,Labor=0,Flinch=0,Crowd=0,Beat=0;
     explicit FCastProxy(UAnimInstance* In):FAnimInstanceProxy(In){}
     virtual void PreUpdate(UAnimInstance* In,float Dt) override{
@@ -18,8 +117,32 @@ struct FCastProxy final : FAnimInstanceProxy {
             return;
         }
         if(!State->Takes.IsValidIndex(State->Current))return;
+        Body=State->Body;
+        Rein=State->Rein;
+        Treads=State->Drive.mounted?State->Stirrups.Read(State->GetSkelMeshComponent()):FTreadPose{};
+        Treads.Adjustable=State->Stirrups.Adjustable;
+#if !UE_BUILD_SHIPPING
+        State->Evaluated=Treads;
+#endif
+        Rider=State->Drive.evaluate(Balance,Treads.Valid?&Treads.Support:nullptr);
+        Oath=State->Oath;SealHand=State->SealHand;SealLift=State->SealLift;
+        Measured.Update(State->Cue,Dt);
+        ShieldStep=State->Cue.guard;
+        GuardTake=State->Takes.IsValidIndex(ShieldStep.take)?State->Takes[ShieldStep.take].Get():nullptr;
+        if(State->Ground.ShowSoles&&!Footwork)Footwork=MakeUnique<FGroundPose>();
+        if(Footwork)Footwork->Prepare(State->GetSkelMeshComponent(),State->Ground,Dt);
         A=State->Takes[State->Current];B=State->Takes[State->Previous];
         TimeA=State->At;TimeB=State->From;T=State->Mix;Down=State->Down;Brace=State->Weight;GuardLift=State->GuardLift;Ready=State->Stride;Seat=State->Seat;Lean=State->Lean;Crawl=State->Crawl;Drag=State->Drag;Tilt=State->Tilt;Labor=State->Labor;Flinch=State->Flinch;Crowd=State->Crowd;Beat=State->Beat;
+        SupportPose=Landing.sample(Body,Measured.Recovery());
+        const float Free=1-Measured.Recovery();
+        Crawl*=Free;Ready*=Free;Down*=Free;
+    }
+    virtual void PostEvaluate(UAnimInstance* In) override{
+        FAnimInstanceProxy::PostEvaluate(In);
+        if(Footwork&&Branch==INDEX_NONE){
+            Footwork->Finish(In->GetSkelMeshComponent());
+            CastChecked<UCastMotion>(In)->GroundResult=Footwork->Result;
+        }
     }
     static void Sample(FPoseContext& Pose,UAnimSequence* Seq,float Time){
         Pose.ResetToRefPose();
@@ -53,6 +176,35 @@ struct FCastProxy final : FAnimInstanceProxy {
         Align(Lower,Previous-Lower.GetLocation(),Shoulder+Along*D-Lower.GetLocation());
         Local(Root+1).SetRotation(Lower.GetRelativeTransform(Upper).GetRotation());
     }
+    // Keep the bend plane of the authored mounted pose. This solve is for
+    // the bearing bar only. GroundPose handles the sand after dismounting.
+    static void OnTread(FPoseContext& Out,int N,const FTransform& Stirrup){
+        auto Local=[&](int I)->FTransform&{return Out.Pose[FCompactPoseBoneIndex(I)];};
+        const FTransform Parent=Local(1)*Local(0);
+        FTransform Upper=Local(N)*Parent;
+        FTransform Lower=Local(N+1)*Upper;
+        const FTransform Ankle=Local(N+2)*Lower;
+        FVector Hip=Upper.GetLocation(),Knee=Lower.GetLocation(),Foot=Ankle.GetLocation();
+        const FVector Goal=Stirrup.GetLocation();
+        double A=(Knee-Hip).Size(),B=(Foot-Knee).Size();
+        if(A<2||B<2)return;
+        const FVector Line=(Goal-Hip).GetSafeNormal();
+        double D=FMath::Clamp((Goal-Hip).Size(),FMath::Abs(A-B)+.1,A+B-.05);
+        double X=(D*D+A*A-B*B)/(2*D);
+        FVector Pole=FVector::VectorPlaneProject(Knee-Hip,(Foot-Hip).GetSafeNormal());
+        if(Pole.SizeSquared()<1.)Pole=Parent.GetUnitAxis(EAxis::X);
+        Pole=FVector::VectorPlaneProject(Pole,Line).GetSafeNormal();
+        if(Pole.IsNearlyZero())return;
+        FVector Bend=Hip+Line*X+Pole*FMath::Sqrt(FMath::Max(0.,A*A-X*X));
+        Upper.SetRotation((FQuat::FindBetweenNormals((Knee-Hip).GetSafeNormal(),(Bend-Hip).GetSafeNormal())*Upper.GetRotation()).GetNormalized());
+        Local(N).SetRotation(Upper.GetRelativeTransform(Parent).GetRotation());
+        Lower=Local(N+1)*Upper;
+        FVector Source=(Local(N+2)*Lower).GetLocation()-Lower.GetLocation();
+        FVector Dest=Hip+Line*D-Lower.GetLocation();
+        Lower.SetRotation((FQuat::FindBetweenNormals(Source.GetSafeNormal(),Dest.GetSafeNormal())*Lower.GetRotation()).GetNormalized());
+        Local(N+1).SetRotation(Lower.GetRelativeTransform(Upper).GetRotation());
+        Local(N+2).SetRotation(Stirrup.GetRelativeTransform(Lower).GetRotation().GetNormalized());
+    }
     virtual bool Evaluate(FPoseContext& Out) override{
         if(Branch!=INDEX_NONE){
             Out.ResetToRefPose();
@@ -83,21 +235,77 @@ struct FCastProxy final : FAnimInstanceProxy {
                 Out.Pose[Bone]=Tmp;
             }
         }
-        if(Ready>.001f){
-            Reach(Out,6,FVector(31,36,103),Ready,1);
-            Reach(Out,13,FVector(36,-31,116),Ready,-1);
+        Measured.Apply(Out.Pose);
+        // Restore the authored shield stance above the moving pelvis after
+        // the gait capture. The hand target and hit response still run last.
+        if(GuardTake&&ShieldStep.weight>0&&Out.Pose.GetNumBones()==65&&
+           (A!=GuardTake||T<.999f||Measured.Alpha>.001f)){
+            FPoseContext GuardPose(Out);
+            Sample(GuardPose,GuardTake,ShieldStep.at);
+            const auto& Bones=Out.Pose.GetBoneContainer();
+            const auto Parent=[&](int Id){
+                return Bones.GetParentBoneIndex(FCompactPoseBoneIndex(Id)).GetInt();
+            };
+            for(FCompactPoseBoneIndex Id:Out.Pose.ForEachBoneIndex()){
+                if(!Sand::GuardStride::upper(Id.GetInt(),Parent))continue;
+                FTransform Joint;
+                Joint.Blend(Out.Pose[Id],GuardPose.Pose[Id],ShieldStep.weight);
+                Out.Pose[Id]=Joint;
+            }
         }
-        Reach(Out,13,FVector(46,-10,135+GuardLift),Brace,-1);
+        // Only the horse sets neck indices. The proxy has its own copy,
+        // so evaluation on animation threads never reads the live component.
+        if(Rein.Tension>.0001f){
+            const auto& Bones=Out.Pose.GetBoneContainer();
+            for(int i=0;i<3;i++){
+                if(Rein.Neck[i]==INDEX_NONE)continue;
+                auto Joint=Bones.MakeCompactPoseIndex(FMeshPoseBoneIndex(Rein.Neck[i]));
+                if(Joint.GetInt()==INDEX_NONE)continue;
+                FQuat Basis=FQuat::Identity;
+                for(auto P=Bones.GetParentBoneIndex(Joint);P.GetInt()!=INDEX_NONE;P=Bones.GetParentBoneIndex(P))
+                    Basis=Out.Pose[P].GetRotation()*Basis;
+                // Distribute flexion from the withers toward the poll.
+                const double Weight=Rein.Tension*(i==0?.26:i==1?.39:.35);
+                FQuat Bend=FQuat(FVector::UpVector,-.51*Weight)*FQuat(Rein.LiftAxis,.146*Weight);
+                auto& LocalJoint=Out.Pose[Joint];
+                LocalJoint.SetRotation((Basis.Inverse()*Bend*Basis*LocalJoint.GetRotation()).GetNormalized());
+            }
+        }
+        if(Ready>.001f){
+            FVector WeaponGoal(31,36,103),ShieldGoal(36,-31,116);
+            if(!Body.low&&!Body.oneLeg&&Seat<=0&&Crowd<=0&&Oath<=0&&SealHand<=0&&Brace<=.001f){
+                const auto& H=Measured.Hips;
+                const auto Offset=[&](bool Left){
+                    const auto D=Measured.Active.carry(Left,Measured.Alpha,float(H.X),float(H.Y),float(H.Z));
+                    return FVector(D.x,D.y,D.z);
+                };
+                WeaponGoal+=Offset(false);ShieldGoal+=Offset(true);
+            }
+            if(!Body.low)Reach(Out,6,WeaponGoal,Ready,1);
+            if(!Body.low&&(!Body.active||Body.shieldArm))Reach(Out,13,ShieldGoal,Ready,-1);
+        }
+        if((!Body.active||Body.shieldArm)&&SupportPose.side[0].reach<=.001f)
+            Reach(Out,13,FVector(46,-10,135+GuardLift),Brace,-1);
         if((Labor>0||Flinch>0) && Out.Pose.GetNumBones()==65){
             auto& Chest=Out.Pose[FCompactPoseBoneIndex(2)];
             auto& Neck=Out.Pose[FCompactPoseBoneIndex(3)];
             Chest.SetRotation(FQuat(FVector::RightVector,Labor*(.12+.052*Drag))*Chest.GetRotation());
             Neck.SetRotation(FQuat(FVector::ForwardVector,.19*Flinch*Drag)*Neck.GetRotation());
         }
+        // A short additive bow and a socket-space IK target for the signet.
+        // The underlying spine, wrist rotation and fingers retain the team's idle take.
+        if(Oath>0 && Out.Pose.GetNumBones()==65){
+            for(int Id:{2,3}){
+                auto& Bone=Out.Pose[FCompactPoseBoneIndex(Id)];
+                Bone.SetRotation((FQuat(FVector::RightVector,(Id==2?.23:.21)*Oath)*Bone.GetRotation()).GetNormalized());
+            }
+            if(SealHand<=0)Reach(Out,6,FVector(23,4,121),Oath,1);
+        }
         if(Crowd>0 && Out.Pose.GetNumBones()==65){
             float Clap=FMath::Abs(FMath::Sin(Beat*5.3f));
             float Lift=FMath::Max(Lean,.23f+.22f*FMath::Sin(Beat*1.4f));
-            float Gesture=FMath::Max(Lift,Labor);
+            // Use procedural reaches only in the remaining gesture envelope.
+            const float Gesture=FMath::Max(Lift,Labor)*Measured.Active.freeHands(Measured.Alpha);
             float Height=99+Lift*(80+14*Drag)+Labor*(16+12*Drag);
             float Gap=5+Clap*(19+Lean*17);
             Reach(Out,6,FVector(44+11*Labor*Drag,Gap,Height),Gesture,1);
@@ -105,22 +313,38 @@ struct FCastProxy final : FAnimInstanceProxy {
         }
         if(Crawl>0 && Out.Pose.GetNumBones()==65){
             auto& Hips=Out.Pose[FCompactPoseBoneIndex(1)];
-            Hips.SetTranslation(FMath::Lerp(Hips.GetTranslation(),FVector(0,0,20+1.5*Drag),double(Crawl)));
+            const FVector SupportCentre(0,SupportPose.shift,20.+SupportPose.lift);
+            Hips.SetTranslation(FMath::Lerp(Hips.GetTranslation(),SupportCentre,double(Crawl)));
             Hips.SetRotation(FQuat(FVector(-FMath::Sin(Tilt),FMath::Cos(Tilt),0),1.32*Crawl)*Hips.GetRotation());
             auto Curl=[&](int Id,double Angle){
                 auto& B=Out.Pose[FCompactPoseBoneIndex(Id)];
                 B.SetRotation(FQuat(FVector::RightVector,Angle*Crawl)*B.GetRotation());
             };
             Curl(2,-.24);Curl(3,-.78);
-            Curl(9,.14*Drag);Curl(16,-.14*Drag);
-            Reach(Out,13,FVector(49+16*Drag,-23,9),Crawl,-1);
-            Reach(Out,6,FVector(45-14*Drag,26,16),Crawl*(1-Ready*.2f),1);
+            for(int I=0;I<2;++I){
+                const int Thigh=I?9:16;
+                const auto& Leg=SupportPose.side[I];
+                if(!Body.support.usable[I].knee)continue;
+                Curl(Thigh,Leg.thigh);Curl(Thigh+1,Leg.knee);
+                if(Body.support.usable[I].sole)Curl(Thigh+2,Leg.ankle);
+            }
         }
         if(Seat>0 && Out.Pose.GetNumBones()==65){
             auto& Hips=Out.Pose[FCompactPoseBoneIndex(1)];
-            Hips.SetTranslation(FMath::Lerp(Hips.GetTranslation(),FVector(0,0,88.2),double(Seat)));
+            // Compose the pelvis and upper spine separately. The desired foot
+            // location stays relative to the saddle, never the displaced hips.
+            auto Offset=[](const Sand::RiderTarget& P){return FVector(P.forward,P.right,P.up);};
+            auto TiltBy=[](const Sand::RiderTarget& P){
+                return FQuat(FVector::ForwardVector,-P.bank)*FQuat(FVector::RightVector,P.pitch);
+            };
+            using Fit=Sand::SaddleFit;
+            const FTransform SeatBase(FQuat::Identity,FVector(0,0,Fit::hip(Treads.Adjustable)));
+            Hips.SetTranslation(SeatBase.GetTranslation()+Offset(Rider.pelvis));
+            Hips.SetRotation(TiltBy(Rider.pelvis).GetNormalized());
             auto& Spine=Out.Pose[FCompactPoseBoneIndex(2)];
-            Spine.SetRotation(FQuat(FVector::RightVector,(.11+.21*Lean)*Seat)*Spine.GetRotation());
+            const FQuat UpperTilt=FQuat(FVector::ForwardVector,-Treads.Support.bank)*
+                FQuat(FVector::RightVector,Treads.Support.pitch*.64)*TiltBy(Rider.back)*FQuat(FVector::RightVector,.11);
+            Spine.SetRotation((Hips.GetRotation().Inverse()*UpperTilt*Spine.GetRotation()).GetNormalized());
             for(int N:{9,16}){
                 double Sign=N==9?1:-1;
                 auto& Leg=Out.Pose[FCompactPoseBoneIndex(N)];
@@ -130,16 +354,81 @@ struct FCastProxy final : FAnimInstanceProxy {
                 Leg.SetRotation(FQuat::Slerp(Leg.GetRotation(),Thigh,Seat));
                 Knee.SetRotation(FQuat::Slerp(Knee.GetRotation(),Thigh.Inverse()*FQuat(FVector::RightVector,.44),Seat));
                 Foot.SetRotation(FQuat::Slerp(Foot.GetRotation(),FQuat(FVector::RightVector,-.36),Seat));
+                const auto& Goal=N==9?Rider.rightFoot:Rider.leftFoot;
+                FTransform Stirrup=Foot*Knee*Leg*SeatBase;
+                Stirrup.AddToTranslation(Offset(Goal));
+                Stirrup.SetRotation((TiltBy(Goal)*Stirrup.GetRotation()).GetNormalized());
+                Stirrup=Stirrup*Out.Pose[FCompactPoseBoneIndex(0)];
+                if(Treads.Valid||Rider.contactWeight>0){
+                    // The toe rests on the load-bearing bar. Retain the
+                    // rider's ankle roll and pitch around this contact.
+                    const FQuat Angle=FQuat(FVector::UpVector,.076*Sign)
+                        *FQuat(FVector::RightVector,Fit::pitch(Treads.Adjustable))
+                        *TiltBy(Goal);
+                    const auto& Rest=N==9?Sand::SaddleMotion::rightRest:Sand::SaddleMotion::leftRest;
+                    const FVector Held=FVector(Rest.forward,Rest.right,Fit::Tread-Fit::Origin+Fit::lift(Treads.Adjustable))+Offset(Goal);
+                    const FVector Sole=Treads.Valid?Treads.Bearing[N==9?0:1]:Held;
+                    const FTransform Target(Angle.GetNormalized(),Sole-Angle.RotateVector(FTreadPose::Ball()));
+                    Stirrup.BlendWith(Target,Rider.contactWeight);
+                }
+                OnTread(Out,N,Stirrup);
             }
         }
         if(Down>0 && Out.Pose.GetNumBones()==65){
             Out.Pose[FCompactPoseBoneIndex(1)].AddToTranslation(FVector(0,0,-Down*23));
             for(int N:{9,16}){
+                if(Body.active&&!Body.support.usable[N==9?1:0].knee)continue;
                 auto& Thigh=Out.Pose[FCompactPoseBoneIndex(N)];
                 auto& Calf=Out.Pose[FCompactPoseBoneIndex(N+1)];
                 Thigh.SetRotation(FQuat(FVector::RightVector,-.74*Down)*Thigh.GetRotation());
                 Calf.SetRotation(FQuat(FVector::RightVector,1.44*Down)*Calf.GetRotation());
             }
+        }
+        if(Body.active&&Out.Pose.GetNumBones()==65){
+            auto Twist=[&](int I,FVector Axis,float Angle){
+                auto& Part=Out.Pose[FCompactPoseBoneIndex(I)];
+                Part.SetRotation((FQuat(Axis,Angle)*Part.GetRotation()).GetNormalized());
+            };
+            auto& Hip=Out.Pose[FCompactPoseBoneIndex(1)];
+            Hip.AddToTranslation(FVector(0,Body.oneLeg?6.:0.,(Body.hop*12-Body.drop)*(1-Crawl)*(1-Seat)));
+            Twist(2,FVector::RightVector,Body.chestPitch);
+            Twist(2,FVector::ForwardVector,Body.chestRoll+Body.shake);
+            Twist(2,FVector::UpVector,Body.turn);
+            Twist(3,FVector::RightVector,Body.head-Body.chestPitch*.37f);
+            Twist(6,FVector::ForwardVector,-2*Body.shake);
+            Twist(3,FVector::UpVector,.62f*Body.lookYaw);
+            Twist(3,FVector::RightVector,.55f*Body.lookPitch);
+            Twist(4,FVector::UpVector,.38f*Body.lookYaw);
+            Twist(4,FVector::RightVector,.45f*Body.lookPitch);
+            if(Body.release>.001f){
+                Reach(Out,13,FVector(9+9*Body.sway,-41-5*Body.sway,79+3*Body.sway),Body.release,-1);
+                Twist(15,FVector::ForwardVector,.24f*Body.release);
+            }
+            if(Body.oneLeg){
+                Twist(9,FVector::RightVector,-.38f+.26f*Body.hop);
+                Twist(10,FVector::RightVector,.77f-.53f*Body.hop);
+                Twist(11,FVector::RightVector,-.39f+.27f*Body.hop);
+                Twist(6,FVector::ForwardVector,.64f-.22f*Body.hop);
+            }
+            // One target per available arm, after torso and pelvis adjustments.
+            for(int I=0;I<2;++I){
+                const auto& Arm=SupportPose.side[I];
+                if(Arm.reach<=.001f)continue;
+                Reach(Out,I?6:13,FVector(Arm.wrist.x,Arm.wrist.y,Arm.wrist.z),Arm.reach,I?1:-1);
+            }
+        }
+        if(Footwork)Footwork->Apply(Out.Pose);
+        if(SealHand>0&&Out.Pose.GetNumBones()==65){
+            // ClaspR closes around local +X. Constrain the centre of that
+            // grasp to the stamp, then express its rotation in forearm space.
+            const FQuat Grip(FVector::RightVector,-UE_DOUBLE_PI*.5);
+            const FVector Palm(1.3,-4.4,-7.3);
+            const FVector Goal(42.3,9.1,103.69+SealLift);
+            Reach(Out,6,Goal-Grip.RotateVector(Palm),SealHand,1);
+            auto Bone=[&](int I)->FTransform&{return Out.Pose[FCompactPoseBoneIndex(I)];};
+            const auto Arm=Bone(7)*Bone(6)*Bone(5)*Bone(2)*Bone(1)*Bone(0);
+            Bone(8).SetRotation(FQuat::Slerp(Bone(8).GetRotation(),Arm.GetRotation().Inverse()*Grip,
+                double(SealHand)).GetNormalized());
         }
         return true;
     }

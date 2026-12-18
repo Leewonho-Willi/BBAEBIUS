@@ -15,6 +15,7 @@ struct FHorseCoat{
     TArray<int32> Tri;
     UProceduralMeshComponent* Fibres=nullptr;
     UMaterialInstanceDynamic *Fur=nullptr,*Tail=nullptr;
+    TArray<UMaterialInstanceDynamic*> Tack;
     FVector Front,Right;
     float Next=0;
     void Start(USkeletalMeshComponent* Horse,float Heading){
@@ -34,8 +35,23 @@ struct FHorseCoat{
         for(int I=0;I<Horse->GetNumMaterials();I++){
             auto* Original=Horse->GetMaterial(I);
             if(!Original)continue;
-            if(Original->GetName().Contains("Coat"))Fur=WetSurface(Horse,I,TEXT("Coat"));
-            if(Original->GetName().Contains("Hair"))Tail=WetSurface(Horse,I,TEXT("Hair"));
+            FString Slot=Original->GetName();
+            auto Detail=[&](const TCHAR* Name){
+                auto* Surface=ArenaFinish(Name);
+                return Surface?Horse->CreateDynamicMaterialInstance(I,Surface):nullptr;
+            };
+            if(Slot.Contains("Coat")){
+                Fur=Detail(TEXT("M_WetBay"));
+                if(!Fur)Fur=WetSurface(Horse,I,TEXT("Coat"));
+            }else if(Slot.Contains("Hair")){
+                Tail=Detail(TEXT("M_WetMane"));
+                if(!Tail)Tail=WetSurface(Horse,I,TEXT("Hair"));
+            }else{
+                const TCHAR* Name=Slot.Contains("Caparison")?TEXT("M_WetSaddlecloth"):
+                    Slot.Contains("Armor")?TEXT("M_WetBarding"):Slot.Contains("Leather")?TEXT("M_WetHarness"):
+                    Slot.Contains("Brass")?TEXT("M_WetEdge"):nullptr;
+                if(Name)if(auto* Covered=Detail(Name))Tack.Add(Covered);
+            }
         }
         Fibres=NewObject<UProceduralMeshComponent>(Horse->GetOwner());
         Fibres->SetupAttachment(Horse);
@@ -45,14 +61,16 @@ struct FHorseCoat{
         Fibres->RegisterComponent();
         UE_LOG(LogTemp,Display,TEXT("COAT roots=%d wet=%d tail=%d"),Roots.Num(),int(Fur!=nullptr),int(Tail!=nullptr));
     }
-    void Animate(USkeletalMeshComponent* H,float Heading,float Time,float Wet,float Speed){
+    void Animate(USkeletalMeshComponent* H,float Heading,float Time,float Wet,float Speed,
+                 const Sand::ManeRain::Coat& Strands){
         if(!H)return;
         if(!Fibres)Start(H,Heading);
         Fibres->SetVisibility(H->IsVisible());
         if(!H->IsVisible()||Time<Next)return;
         Next=Time+.024f;
         if(Fur)Fur->SetScalarParameterValue("Wetness",Wet);
-        if(Tail)Tail->SetScalarParameterValue("Wetness",Wet);
+        if(Tail)Tail->SetScalarParameterValue("Wetness",Strands.tail.wet);
+        for(auto* Part:Tack)Part->SetScalarParameterValue("Wetness",Wet);
         const bool Initial=Tri.IsEmpty();
         for(int I=0;I<Delta.Num();I++)
             Delta[I]=Bind[I]*H->GetSocketTransform(Names[I],RTS_Component);
@@ -72,9 +90,15 @@ struct FHorseCoat{
             FVector Fall=Tangent^Nor;
             float S=.5f+.5f*sinf(I*43.92f);
             float Size=(.46f+S*.57f)*(K.Kind?6.3f:1.f);
-            FVector Flow=(Nor*(.64f-Wet*.54f)-Fall*(.8f+Wet*.32f)-Front*(.16+Speed*.014)).GetSafeNormal();
-            float L=(K.Kind?4:9)*(1-Wet*.63f)*(.7f+.67f*S);
-            FColor Shade(uint8(L*1.45),uint8(L*.91),uint8(L*.72),uint8(112*Wet));
+            // Coat.bin kind 1 is the tail hair, kind 0 the short body coat.
+            const float Moisture=K.Kind?Strands.tail.wet:Wet;
+            const float Drag=K.Kind?.16f+.59f*Strands.tail.trail:.16f+Speed*.014f;
+            const float Sway=K.Kind?.58f*Strands.tail.sway:0.f;
+            const float Sag=K.Kind?Strands.tail.sag:Moisture;
+            FVector Flow=(Nor*(.64f-Moisture*.54f)-Fall*(.8f+Sag*.32f)-Front*Drag+Right*Sway).GetSafeNormal();
+            float L=(K.Kind?4:9)*(1-Moisture*.63f)*(.7f+.67f*S);
+            const float Frost=K.Kind?72*Strands.tail.powder*S:0.f;
+            FColor Shade(uint8(L*1.45+Frost),uint8(L*.91+Frost),uint8(L*.72+Frost),uint8(112*Moisture));
             FVector Width=Tangent*(K.Kind?.16:.076);
             int B=P.Num();
             Add(Center-Width,Nor,Shade);Add(Center+Width,Nor,Shade);Add(Center+Flow*Size,Nor,Shade);
@@ -88,16 +112,17 @@ struct FHorseCoat{
             int Joint=U<.22f?4:U<.63f?5:6;
             FVector Start=Delta[Joint].TransformPosition(Seed);
             float Sign=J%2?1.f:-1.f;
-            float Wind=sinf(Time*5+U*12)*Speed*.31f;
             float Span=13+6*sinf(J*34.71f);
             int B=P.Num();
             for(int K=0;K<=5;K++){
                 float X=K*.2f;
-                FVector Offset=Right*(Sign*X*(10+5*Wet))+Up*(sinf(X*3.14f)*6*(1-Wet)-X*Span)-Front*X*(Wind+5+Speed*.65);
-                FVector R=Start+Offset+Right*X*(2.6*sinf(52*U)+sinf(505*U)*(1-Wet));
-                int Value=int(4+4*(1-Wet)*(1+sinf(J*7.514f)));
+                const auto Fibre=Sand::HorsePresentation::crest(Strands,X,U,Sign,Span,Time);
+                const auto D=Fibre.offset;
+                const FVector R=Start+Front*D.x+Right*D.y+Up*D.z;
+                const float Fleck=1+sinf(J*7.514f);
+                int Value=int(4+4*(1-Fibre.wet)*Fleck+Fibre.snow*49*Fleck);
                 FVector W=Front*(.42-.36*X);
-                FColor Shade(Value,Value-2,Value-2,uint8(Wet*130));
+                FColor Shade(Value,Value-2,Value-2,uint8(Fibre.wet*130));
                 Add(R-W,Right*Sign,Shade);Add(R+W,Right*Sign,Shade);
                 if(K&&Initial){
                     int A=B+2*K;Tri.Append({A-2,A,A+1,A-2,A+1,A-1});

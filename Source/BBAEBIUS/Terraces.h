@@ -1,186 +1,200 @@
 #pragma once
 #include "Scene.h"
-#include "CrowdWave.h"
-
+#include "Audience.h"
+#include "FlowerFlight.h"
+#include "RoseGarland.h"
 namespace Sand {
-// Forum.inl leaves the middle three of five blocks open on every fifth span.
-// Walk the usable arc inside this sector only. A 0.05-span margin at each
-// aisle edge leaves room for both shoes, including the yaw and scale jitter.
-inline double gallerySeatAngle(int sector,double fraction) {
-    constexpr int spans=132, width=spans/CrowdWave::Sectors;
-    static_assert(spans%CrowdWave::Sectors==0);
-    const int first=sector*width;
-    auto gap=[=](int i){return (i%spans)%5==0 ? .35 : 0.;};
-    double usable=width-gap(first)-gap(first+width);
-    for(int i=1;i<width;++i)usable-=2*gap(first+i);
-    double p=gap(first)+fraction*usable;
-    for(int i=1;i<width;++i){
-        const double half=gap(first+i);
-        if(p>=i-half)p+=2*half;
-    }
-    return (first+p)*double(Tau)/spans;
-}
-
 struct Spectacle {
-    static constexpr int MaxFlowers = 96;
-    static constexpr float FlowerLife = 2.3f;
-    struct Flower { V start, end; float t=FlowerLife, spin=0; Tint c=0; };
-    Flower flowers[MaxFlowers];
-    int activeFlowers=0;
+    using Reach=CrowdWave::Reach;
+    using Seats=AudienceSeats;
     CrowdWave wave;
-    float cheer=0, boo=0;
-    Dice dice; // Presentation only. Never consume a combat or weather roll.
+    // The podium crown is at 3.14 m. Throws originate at the rail. A distant
+    // duel redirects flowers to the arena apron instead of spawning overhead.
+    FlowerFlight flowers{FlowerFlight::Wall{Game::FieldRadius,3.14f}};
+    struct Stem {unsigned dye=0;bool wreath=false;V hand{};};
+    Stem stems[FlowerFlight::Capacity]{};
+    // Immediate event meters remain available to the combat diagnostics.
+    // Audio reads the delayed, weather-attenuated means of all 110 cells.
+    float cheer=0,boo=0,waveCheer=0,waveBoo=0;
+    float previous=0,since=0,storm=0,frameDt=0,credit=.5f;
+    // The instant event budget and the number actually in flight differ. The
+    // latter is bounded by the 96 slots, including flowers at rest on the sand.
+    int thrown=0,launched=0,activeFlowers=0;
+    unsigned bout=0,playerHits=0,rivalHits=0,parries=0;
+    static constexpr int MaxFlowers=int(FlowerFlight::Capacity);
+    bool decided=false,clash=false;
+    int level=0;
+    V observer{};
 
-    static int sector(V point) {
-        const float angle=atan2f(point.y,point.x);
-        const float positive=angle<0 ? angle+Tau : angle;
-        return int(positive*CrowdWave::Sectors/Tau)%CrowdWave::Sectors;
+    static int sector(V point){return Seats::sector(atan2f(point.y,point.x));}
+    // D2 is the only owner of applause, including the two development tour
+    // cues. A held parry or the transition from Champion to Reward cannot
+    // emit another copy of the same throw.
+    void applaud(V target,Reach reach){
+        const int start=sector(target);
+        wave.emit(CrowdWave::Cheer,start,0,reach);
+        if(!wave.emit(CrowdWave::Flowers,start,0,reach))return;
+        cheer=1;boo=0;since=0;
+        thrown+=reach==Reach::Whole?76:23;
     }
-
-    // Call on a discrete parry, victory or tour cue, never on a held input.
-    void applaud(V point, CrowdWave::Reach reach) {
-        const int s=sector(point);
-        wave.emit(CrowdWave::Cheer,s,0,reach);
-        wave.emit(CrowdWave::Flowers,s,0,reach);
+    void launch(int zone,int tier,int requested,V target,V wind){
+        // The wave reaches all five tiers. Release its bouquets from real rail
+        // positions in that same sector, never from thin air over the duel.
+        int seats[(Seats::Front+Sectors-1)/Sectors],available=0;
+        const int begin=(zone*Seats::Front+Sectors-1)/Sectors;
+        const int end=((zone+1)*Seats::Front+Sectors-1)/Sectors;
+        for(int seat=begin;seat<end;++seat)if(Seats::open(seat))seats[available++]=seat;
+        const int count=requested<available?requested:available;
+        for(int i=0;i<count&&launched<thrown;++i){
+            const int index=seats[((2*i+1)*available/(2*count)+7*tier)%available];
+            const V out=dir(Seats::angle(index));
+            const V hand=out*(Seats::Rail-.31f)+Up*(Seats::Floor+1.46f+.08f*(index%4));
+            const unsigned seed=bout*3411u+unsigned(index)+unsigned(thrown)*1031u+unsigned(launched);
+            const V aim=target.len()>105&&(target-hand).len()>21?out*115.f:target;
+            const int slot=flowers.cast(hand,aim,wind,seed);
+            if(slot<0)break;
+            stems[slot]={seed%5u,decided&&launched%16==0,hand};
+            ++launched;
+        }
     }
-
-    void step(const Game& g,float dt,bool title) {
-        if (title) {
-            if (!wasTitle) *this=Spectacle{};
-            wasTitle=true;
-            return;
+    void step(const Game& g,float dt,bool title){
+        if(title||bout!=g.boutId||g.roundTime<previous||level!=g.level||(decided&&g.phase==Fight)){
+            wave.reset();flowers.reset();
+            boo=cheer=waveBoo=waveCheer=previous=since=storm=0;
+            thrown=launched=activeFlowers=0;credit=.5f;
+            playerHits=rivalHits=parries=0;
+            decided=clash=false;bout=g.boutId;level=g.level;
         }
-        if (wasTitle || g.roundTime<previous || (level && level!=g.level) ||
-            (phase!=Fight && g.phase==Fight)) {
-            *this=Spectacle{};
-            parries=g.parries; // Game counts parries across consecutive duels.
-        }
+        frameDt=title||!std::isfinite(dt)?0:cap(dt,0,.1f);
+        if(!frameDt)return;
+        dt=frameDt;
+        observer=g.a.p;
         previous=g.roundTime;
-        level=g.level;
-        dt=cap(dt,0,.1f); // Same simulation delta limit as Game::tick.
-        for (auto& f:flowers) {
-            if (f.t>=FlowerLife) continue;
-            f.t+=dt;
-            if (f.t>=FlowerLife) --activeFlowers;
-        }
-
-        using Reach=CrowdWave::Reach;
+        cheer=fmaxf(0,cheer-dt*.51f);boo=fmaxf(0,boo-dt*.44f);
+        if(g.climate.bolt>storm)wave.emit(CrowdWave::Rise,sector(g.climate.impact),0,Reach::Local);
+        storm=g.climate.bolt;
         const V middle=mix(g.a.p,g.b.p,.5f);
-        if (g.phase==Fight) {
-            since=g.roundTime>0 && g.distance()<7 ? since+dt : 0;
-            if (g.sounds&Hit) {
-                const bool hurt=g.a.flash>0;
-                wave.emit(hurt ? CrowdWave::Boo : CrowdWave::Cheer,
-                          sector(hurt ? g.a.p : g.b.p),0,Reach::Local,hurt ? .84f : .78f);
-                since=0;
+        if(g.phase==Fight){
+            since=g.distance()<7&&(!g.playerView||g.roundTime>0)?since+dt:0;
+            // Round-local contacts are authoritative. The older Hit/flash
+            // heuristic can mistake an earlier flash for the new victim.
+            // Team fighters may swap slots or move before rendering. Read
+            // each new contact exactly once at its original location; D2
+            // handles overlapping pulses and suppression in adjacent seats.
+            auto react=[&](bool friendly,unsigned before,unsigned total,float strength){
+                const unsigned fresh=total-before;
+                const unsigned available=fresh<Game::ImpactHistory?fresh:Game::ImpactHistory;
+                for(unsigned n=available;n>0;--n){
+                    const auto hit=g.impactPoint(friendly,total-n+1);
+                    const int start=sector(hit.point);
+                    if(hit.strength>.46f)wave.emit(CrowdWave::Rise,start,0,Reach::Local,.83f);
+                    wave.emit(friendly?CrowdWave::Boo:CrowdWave::Cheer,start,0,Reach::Local,strength);
+                }
+            };
+            if(playerHits!=g.hurtHero){
+                boo=fmaxf(boo,.84f);cheer*=.34f;since=0;
+                react(true,playerHits,g.hurtHero,boo);
             }
-            if (g.parries>parries) {
-                applaud(g.a.p,Reach::Local);
-                since=0;
+            if(rivalHits!=g.hurtRival){
+                cheer=fmaxf(cheer,.78f);boo*=.34f;since=0;
+                react(false,rivalHits,g.hurtRival,cheer);
             }
-            if (since>=7) {
+            if((g.sounds&Clash)&&!clash)since=0;
+            clash=(g.sounds&Clash)!=0;
+            playerHits=g.hurtHero;rivalHits=g.hurtRival;
+            if(since>7){
+                boo=1;since=0;
                 wave.emit(CrowdWave::Boo,sector(middle),0,Reach::Local);
-                since=0;
             }
-            if (g.climate.bolt>bolt)
-                wave.emit(CrowdWave::Rise,sector(g.climate.impact),0,Reach::Local);
-        } else if (phase==Fight) {
-            // Champion -> Reward is still the same victory.
-            if (g.phase==Defeat) wave.emit(CrowdWave::Boo,sector(g.a.p),0,Reach::Whole);
-            else applaud(middle,Reach::Whole);
+            if(parries!=g.roundParries){
+                parries=g.roundParries;
+                applaud(g.a.p,Reach::Local);
+            }
+        }else if(!decided){
+            decided=true;
+            if(g.phase==Defeat){
+                boo=1;cheer=0;
+                wave.emit(CrowdWave::Boo,sector(g.a.p),0,Reach::Whole);
+            }else{
+                applaud(middle,Reach::Whole);
+            }
         }
-        phase=g.phase;
-        parries=g.parries;
-        bolt=g.climate.bolt;
         wave.step(dt,g.climate.rain,g.climate.snow);
-
-        cheer=boo=0;
-        for (int s=0;s<CrowdWave::Sectors;++s) {
-            for (int t=0;t<CrowdWave::Tiers;++t) {
-                const auto r=wave.at(s,t);
-                cheer+=r.level[CrowdWave::Cheer];
-                boo+=r.level[CrowdWave::Boo];
-                // Fractional counts follow each arriving front, not the frame rate.
-                const float toss=r.arrival[CrowdWave::Flowers];
-                if (toss<=0) continue;
-                credit+=toss*(phase==Fight ? 2.4f : .9f);
-                const int count=int(credit);
-                credit-=count;
-                for (int i=0;i<count && activeFlowers<MaxFlowers;++i)
-                    launch(phase==Fight ? g.a.p : middle,s,t);
-            }
+        const V wind=V{1,.45f,0}*(.35f+3.f*g.climate.rain+.4f*g.climate.snow);
+        flowers.step(dt,wind);
+        waveCheer=waveBoo=0;
+        for(int zone=0;zone<Sectors;++zone)for(int tier=0;tier<CrowdWave::Tiers;++tier){
+            const auto cell=wave.at(zone,tier);
+            waveCheer+=cell.level[CrowdWave::Cheer];
+            waveBoo+=cell.level[CrowdWave::Boo];
+            const float toss=cell.arrival[CrowdWave::Flowers];
+            if(toss<=0)continue;
+            // D2's fractional release count consumes an arrival once. Drop
+            // overflow immediately rather than replacing a live F1 trajectory.
+            credit+=toss*(g.phase==Fight?2.4f:.9f);
+            const int count=int(credit);
+            credit-=count;
+            if(count)launch(zone,tier,count,g.phase==Fight?g.a.p:middle,wind);
         }
-        constexpr float cells=CrowdWave::Sectors*CrowdWave::Tiers;
-        cheer/=cells;
-        boo/=cells;
+        constexpr int cells=Sectors*CrowdWave::Tiers;
+        waveCheer/=cells;waveBoo/=cells;
+        activeFlowers=0;
+        for(std::size_t i=0;i<FlowerFlight::Capacity;++i)activeFlowers+=flowers.at(i).active;
     }
 
-private:
-    int phase=Fight, level=0, parries=0;
-    float previous=0, since=0, bolt=0, credit=.5f;
-    bool wasTitle=false;
-
-    void launch(V focus,int s,int t) {
-        // Keep live throws intact. A full pool drops excess arrivals without a backlog.
-        for (auto& f:flowers) {
-            if (f.t<FlowerLife) continue;
-            const float angle=Tau*(s+.15f+.7f*dice.roll())/CrowdWave::Sectors;
-            V out=dir(angle);
-            const V spread=dir(dice.roll()*Tau);
-            const V scatter=spread*(.35f+dice.roll()*3.8f);
-            if (focus.len()>105) {
-                // The local section can reach the victor. Distant sections throw
-                // towards their own rail rather than across the entire field.
-                if (sector(focus)==s) out=focus.unit();
-                const float side=dice.roll()*7-3.5f;
-                f.start=out*(122.24f+t*1.85f)+out.right()*side+Up*(1.75f+1.15f*t+dice.roll()*.59f);
-                if ((focus-f.start).len()>21) focus=out*115.f;
-            } else {
-                // Retain the existing short, off-camera arc for a central duel.
-                const float offset=4+dice.roll()*5;
-                f.start=focus+out*offset+Up*(4.2f+dice.roll()*3.6f);
-            }
-            constexpr Tint palette[]={0xc02438,0xf3bf88,0xe5cdac,0xa81b43,0xf89c3f};
-            V landing=focus+scatter;
-            if (landing.len()>Game::FieldRadius-.1f) landing=landing.unit()*(Game::FieldRadius-.1f);
-            f.end=landing+Up*.047f;
-            f.t=0;
-            f.spin=dice.roll()*Tau;
-            f.c=palette[activeFlowers%5];
-            ++activeFlowers;
-            return;
-        }
-    }
-
-public:
-    void petals(Mesh& m,float clock)const{
+    void petals(Mesh& m,float)const{
         m.size=0;
-        for(auto& f:flowers){
-            float u=cap(f.t*.87f);
-            V C=mix(f.start,f.end,u)+Up*(u*(1-u)*5.4f);
-            float spin=f.spin+cap(f.t,0,1.15f)*6;
-            V X=dir(spin),Y=mix(X.right(),Up,sinf(clock*5+spin)*(1-u)*.93f);
-            float r=f.t<FlowerLife?.067f:0;
-            m.tri(C-X*r,C+Y*(.22f*r),C+X*r,0x536337);
-            for(int i=0;i<5;i++){
-                float a=Tau*i/5;
-                V P=X*cosf(a)+Y*sinf(a),S=X*sinf(a)-Y*cosf(a);
-                m.quad(C,C+(P+S)*(.43f*r),C+P*r+Up*(.23f*r),C+(P-S)*(.43f*r),f.c);
+        struct Model {
+            Mesh mesh; V pivot{};
+            float support=0;
+        };
+        // Build W1 geometry once on the game thread. Reuse each dye at a
+        // distance appropriate to the player's location. Near detail is capped
+        // so an entire celebration cannot switch to full geometry at once.
+        static Model models[3][2][5];
+        int nearCount=0,midCount=0;
+        for(std::size_t slot=0;slot<FlowerFlight::Capacity;++slot){
+            const auto& f=flowers.at(slot);
+            if(!f.active)continue;
+            const float distance=(f.p-observer).len();
+            int lod=2;
+            if(distance<4&&nearCount<1){lod=0;++nearCount;}
+            else if(distance<14&&midCount<5){lod=1;++midCount;}
+            const auto stem=stems[slot];
+            auto& model=models[lod][stem.wreath][stem.dye];
+            // A cut rose lies on its side while the ring lies flat.
+            const float rest=stem.wreath?0:Tau*.25f-.17f;
+            if(!model.mesh.size){
+                model.pivot=roseGarland(model.mesh,stem.wreath,lod,stem.dye).pivot;
+                model.support=-roseLowest(model.mesh,model.pivot,{-sinf(rest),0,cosf(rest)});
+            }
+            const float clearance=f.p.z-FlowerFlight::Radius;
+            const float tilt=rest+(f.landed?0:cap(clearance*2)*sinf(f.angle)*.85f);
+            const V forward=dir(f.angle),x=forward*cosf(tilt)-Up*sinf(tilt);
+            const V y=forward.right(),z=forward*sinf(tilt)+Up*cosf(tilt);
+            const V centre=f.p+Up*(model.support-FlowerFlight::Radius);
+            const auto turn=[&](V v){return x*v.x+y*v.y+z*v.z;};
+            for(int i=0;i<model.mesh.size;++i){
+                const auto& v=model.mesh.data[i];
+                m.put(centre+turn(v.p-model.pivot),turn(v.n),v.color);
             }
         }
     }
 };
 // Teams carry different standards. Each is visible on the approach and in peripheral vision.
-inline void battlefield(Mesh& mesh){
+inline void battlefield(Mesh& mesh,V* posts=nullptr){
     Dice d;
     for(int i=0;i<172;i++){
-        float angle=Tau*i/172;
+        // Four open processional approaches. Shift both props and their collision shapes.
+        constexpr float clear=.108f;
+        float angle=(i/43)*(Tau*.25f)+clear+(i%43+.5f)*(Tau*.25f-2*clear)/43;
         V e=dir(angle),s=e.right();
         V p=e*(117.7f+d.roll()*1.7f);
-        float h=2.8f+d.roll()*4.15f;
+        float h=2.76f+d.roll()*1.08f;
+        if(posts)posts[i]=p+Up*h;
         mesh.rod(p,p+Up*h,.066f,.049f,Leather,8,s);
         mesh.rod(p+Up*h,p+Up*(h+.43f),.11f,.002f,Brass,8,s);
-        if(i%3)continue;
+        if(i%8)continue;
         mesh.rod(p+Up*h-s*.81f,p+Up*h+s*.81f,.05f,.05f,Brass,6,Up);
         V q=p+Up*h;
         for(int j=0;j<12;j++){
@@ -188,18 +202,6 @@ inline void battlefield(Mesh& mesh){
             mesh.quad(top-s*.68f,top+s*.68f,low+s*.68f,low-s*.68f,j==10?0xae8d53:i%2?0x711921:0x18343f);
         }
     }
-    for(int i=0;i<1600;i++){
-        auto A=dir(d.roll()*Tau);
-        V P=A*(10+sqrtf(d.roll())*108);
-        if(i%4==0){
-            V Top=P+Up*(.34f+d.roll()*.37f)+A*(.28f*d.roll());
-            mesh.rod(P,Top,.011f,.009f,Leather,4);
-            mesh.tri(Top,Top-(Top-P)*.18f,Top+A.right()*.026f,0xddcfaa);
-        }else if(i%11==0){
-            mesh.rod(P,P+Up*.065f,.28f,.31f,i%2?Iron:Leather,14);
-            mesh.rod(P+Up*.065f,P+Up*.083f,.31f,.30f,Brass,14);
-            mesh.rod(P+Up*.083f,P+Up*.124f,.283f,.083f,i%2?0x5b2020:0x213133,14);
-        }
-    }
+    // The sand starts clear. Only equipment lost in the current fight belongs here.
 }
 }

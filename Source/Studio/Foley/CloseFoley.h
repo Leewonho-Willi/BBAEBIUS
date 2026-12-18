@@ -13,13 +13,44 @@ struct CloseFoley {
         int id=-1;
         float cursor=0,rate=0,ampL=0,ampR=0,filter=0,history=0;
         int delay=0,elapsed=0;
+        int mouth=-1;
+        float release=1;
+        int endFrame=0;
     } voices[Capacity];
     float chamber[2][8192]={},previous=0,breathing[2]={},reverb=0,level=0;
     int write=0,links=0,stop=0,last[Count]={};
     unsigned issued=0;
+    unsigned accents[2]{};
     bool ready=false;
     Dice jitter;
     ArenaAudio bed;
+    ArenaSoundField field;
+    ArenaSoundField::Stereo prior{};
+    float exertion[2]{};
+    void listen(const Game& g,const CrowdWave& wave,float dt,V ear,V facing,bool outsidePlay){
+        const bool entering=!field.live&&!outsidePlay;
+        const bool cut=entering||(field.live&&(outsidePlay||field.bout!=g.boutId));
+        const bool newRival=field.live&&field.slot!=g.b.slot;
+        if(cut){breathing[0]=breathing[1]=0;prior={};}
+        else if(newRival)breathing[1]=0;
+        field.listen(g,wave,dt,ear,facing,outsidePlay);
+        bed.exhaling=field.live&&ready?0:-1;
+        for(int i=0;i<2;++i){
+            const auto& f=i?g.b:g.a;
+            const auto& pose=field.breaths[i];
+            const bool alive=f.hp>0&&!f.headLost&&(f.breath>0||!f.lung)&&f.trauma.ending==Condition::Active;
+            if(cut||!alive||(i&&newRival))for(auto& voice:voices)
+                if(voice.mouth==i){
+                    if(voice.delay>0)voice.id=-1;
+                    else voice.mouth=-2; // release an audible breath over 5 ms
+                }
+            const float sprint=f.mounted?0.f:cap((f.speed-3.6f)/3.f)*.55f;
+            exertion[i]=fmaxf(sprint,cap((72.f-f.breath)/48.f+(f.lung?.77f:0)));
+            if(bed.exhaling>=0&&alive&&g.phase==Fight&&breathing[i]<=0&&
+               pose.exhales&&!pose.held&&!pose.interrupted&&exertion[i]>.05f)
+                bed.exhaling|=1<<i;
+        }
+    }
     static uint32_t word(const uint8_t* at){
         uint32_t value;
         std::memcpy(&value,at,4);return value;
@@ -36,7 +67,7 @@ struct CloseFoley {
         }
         ready=offset==bytes;return ready;
     }
-    void play(int base,int count,float gain,float pan,float speed=1,float delay=0,float clarity=.88f){
+    void play(int base,int count,float gain,float pan,float speed=1,float delay=0,float clarity=.88f,int mouth=-1,int endMs=0){
         if(!ready||gain<.002f)return;
         int id=base+int(jitter.roll()*count)%count;
         if(count>1&&last[base]==id)id=base+(id-base+1)%count;
@@ -55,8 +86,39 @@ struct CloseFoley {
         if(id==25)trim=104;
         if(id==27)trim=85;
         *use={id,float(trim*48),speed*(.965f+.07f*jitter.roll()),
-              gain*sqrtf(1-pan),gain*sqrtf(1+pan),clarity,0,int(delay*Rate),0};
+              gain*sqrtf(1-pan),gain*sqrtf(1+pan),clarity,0,int(delay*Rate),0,mouth,1,endMs*(Rate/1000)};
         ++issued;
+    }
+    static bool blunt(int action){
+        return action==Smash||action==Swing||action==Bash||action==Trip;
+    }
+    // A confirmed contact keeps three existing layers: attack, body and
+    // fabric. Use each victim's own state rather than the last global hit:
+    // two fighters can connect in opposite directions during one frame.
+    void bodyHit(int victim,const Fighter& target,int move,float weight,float pan){
+        constexpr float colour[]={1.f,.86f,1.13f,.94f};
+        const float pitch=colour[accents[victim]++%4];
+        const bool limb=target.lastZone==Arm||target.lastZone==Leg;
+        if(blunt(move)){
+            // 25 has a strong low fundamental. Use only the first muted
+            // impulse of 31 to give the blow a mid-bass body on small speakers.
+            // It replaces the bright edge of 24; no synthetic thud underneath.
+            const float rate=(move==Smash?.69f:.83f)*(.6f+.4f*pitch);
+            play(25,1,weight*(limb?.54f:.62f),pan,rate,0,.29f);
+            play(31,1,weight*.38f,pan,rate*.89f,.002f,.115f,-1,166);
+            play(12,4,weight*.125f,pan,.64f*pitch,.018f,.39f,-1,218);
+        }else{
+            const bool torn=target.trauma.kind==InjuryKind::Amputation;
+            const bool point=move==Thrust;
+            // Light limb contact leads with the edge. A body blow or an
+            // equipment tear starts under it instead of repeating that attack.
+            const float edge=(point?1.19f:limb?1.11f:.82f)*pitch;
+            const float mass=torn?.41f:limb?.25f:.36f;
+            const float offset=point?0.f:torn?.015f:limb?0.f:.006f;
+            play(24,1,weight*(point?.44f:limb?.57f:.51f),pan,edge,offset,.94f,-1,point?108:145);
+            play(25,1,weight*mass,pan,(limb?.99f:.87f)*pitch,offset>0?0.f:.009f,.76f);
+            play(12,4,weight*(torn?.22f:limb?.16f:.20f),pan,.91f*pitch,point?.012f:.021f,.82f,-1,torn?235:180);
+        }
     }
     template<class Snapshot>
     void trigger(const Snapshot& g,bool title,bool paused,bool transition){
@@ -85,8 +147,12 @@ struct CloseFoley {
                 if(f.speed>3.5f&&foot)play(32,2,.046f*gain,pan,.77f,wait+.044f);
             }
             if(g.swishes&(1<<i)){
-                play(16,2,.177f*gain,pan,f.move==Thrust?1.24f:.95f,wait);
-                play(12,4,.129f*gain,pan,.71f,wait+.005f);
+                // The swish mask names the attacker; contacts names the
+                // recipient. Keep the regular miss and shield cues intact.
+                const bool heavy=blunt(f.move)&&(g.contacts&~g.blocks&(2>>i));
+                play(16,2,(heavy?.115f:.177f)*gain,pan,heavy?.68f:f.move==Thrust?1.24f:.95f,
+                    wait,heavy?.24f:.88f);
+                play(12,4,(heavy?.10f:.129f)*gain,pan,heavy?.62f:.71f,wait+.005f);
             }
             if(g.contacts&(1<<i)){
                 float hitPan=i?.56f*side:0;
@@ -98,19 +164,20 @@ struct CloseFoley {
                     play(25,1,weight*.41f,hitPan,.77f,.004f);
                     play(26,2,weight*.13f,hitPan,.86f,.055f);
                 }else{
-                    play(24,1,weight*.41f,hitPan,.79f);
-                    play(25,1,weight*.48f,hitPan,.65f,.005f);
-                    play(12,4,weight*.18f,hitPan,.68f,.025f);
-                    if(breathing[i]<.48f){
-                        play(28,3,weight*.203f,pan,i?.94f:1.04f,.064f);
+                    const auto& attacker=i?g.a:g.b;
+                    bodyHit(i,f,attacker.move,weight,hitPan);
+                    if(breathing[i]<.48f&&f.hp>0&&!f.headLost&&f.trauma.ending==Condition::Active){
+                        play(28,3,weight*.203f,pan,i?.94f:1.04f,.064f,.88f,i);
                         breathing[i]=1.31f;
                     }
                 }
             }
-            float exertion=cap((72.f-f.breath)/48.f+(f.lung?.77f:0));
-            if(f.hp>0&&exertion>.05f&&breathing[i]<=0&&g.phase==Fight){
-                play(28,3,gain*(.047f+.124f*exertion),pan,.94f+exertion*.17f,wait);
-                breathing[i]=2.8f-1.47f*exertion+.24f*jitter.roll();
+            const bool synced=bed.exhaling>=0;
+            const float effort=synced?exertion[i]:cap((72.f-f.breath)/48.f+(f.lung?.77f:0));
+            const bool due=synced?(bed.exhaling&(1<<i))!=0:effort>.05f;
+            if(f.hp>0&&!f.headLost&&due&&breathing[i]<=0&&g.phase==Fight){
+                play(28,3,gain*(.047f+.124f*effort),pan,.94f+effort*.17f,wait,.88f,i);
+                breathing[i]=synced?1.12f-.36f*f.exhaustion():2.8f-1.47f*effort+.24f*jitter.roll();
             }
         }
     }
@@ -124,9 +191,10 @@ struct CloseFoley {
     }
     void render(int16_t* pcm,int frames,float roar,bool title,int phase,bool paused,bool mute){
         int16_t ambient[256];
+        ArenaSoundField::Stereo room[256];
         for(int offset=0;offset<frames;){
             int n=frames-offset>512?512:frames-offset;
-            bed.render(ambient,(n+1)/2,roar,title,phase,paused,mute);
+            bed.render(ambient,(n+1)/2,roar,title,phase,paused,mute,field.live?&field:nullptr,room);
             for(int s=0;s<n;s++){
                 float mono=ambient[s/2]*(ready?.25f:1.f)/32768;
                 float l=s%2?mono:(mono+previous)*.5f,r=l;
@@ -143,6 +211,15 @@ struct CloseFoley {
                     v.history+=v.filter*(a+(x-j)*(sample(t,j+1)-a)-v.history);
                     float env=cap(++v.elapsed/64.f);
                     if(v.id>=21&&v.id<=23)env*=cap((9600.f-v.elapsed)/3500.f);
+                    if(v.endFrame){
+                        if(v.elapsed>=v.endFrame){v.id=-1;continue;}
+                        env*=cap(float(v.endFrame-v.elapsed)/(Rate*.04f));
+                    }
+                    if(v.mouth==-2){
+                        v.release-=1.f/240;
+                        if(v.release<=0){v.id=-1;continue;}
+                        env*=v.release;
+                    }
                     l+=v.history*v.ampL*env;r+=v.history*v.ampR*env;
                 }
                 // Early reflections at the stone passage and a longer, diffuse
@@ -154,6 +231,14 @@ struct CloseFoley {
                 chamber[1][write]=r+br*.24f;
                 write=(write+1)&8191;
                 float early=.032f+reverb*.21f,late=.125f-reverb*.071f;
+                // Directional voices already have their own wall paths.
+                // Add them after the chamber to avoid a second reflection.
+                if(field.live){
+                    const auto& value=room[s/2];
+                    l+=s%2?value.l:(value.l+prior.l)*.5f;
+                    r+=s%2?value.r:(value.r+prior.r)*.5f;
+                    prior=value;
+                }
                 level+=((mute?0.f:paused?.12f:1.f)-level)*.006f;
                 *pcm++=out((l+al*early+bl*late)*level);
                 *pcm++=out((r+ar*early+br*late)*level);

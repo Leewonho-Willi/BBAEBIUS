@@ -18,7 +18,7 @@ int main(){
                 int keys=0;
                 if(g.phase==Champion||g.phase==Defeat)break;
                 if(g.phase==Reward){
-                    if(g.wait>.98f)keys=One;
+                    if(g.wait>.98f)keys=One|ContinueRun;
                 }else{
                     if(!g.focused)keys|=Focus;
                     int focus=(seed%4==1?Leg:seed%4==2?Arm:Head);

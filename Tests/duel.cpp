@@ -70,7 +70,7 @@ int main(){
         assert(g.b.lung==9);
         g.b.breath=.05f;
         g.tick(.02f,0);assert(g.phase==Reward);
-        advance(g,61);advance(g,3,Two);
+        advance(g,61);advance(g,3,Three|ContinueRun);
         assert(g.level==2 && g.upgrades[1]==1 && g.a.armor>.09f);
         assert(!g.a.severed&&g.a.warmth==100&&g.b.breath==100);
         g.a.receive(Slash,Leg,1,1);g.a.receive(Slash,Leg,1,1);
@@ -117,7 +117,7 @@ int main(){
         for(int frame=0;frame<fps*100 && run.phase!=Champion;++frame){
             int buttons=0;
             if(run.phase==Reward){
-                if(run.wait>.9f)buttons=One;
+                if(run.wait>.9f)buttons=One|ContinueRun;
             }else{
                 assert(run.phase==Fight);
                 if(!run.focused)buttons|=Focus;
@@ -133,7 +133,7 @@ int main(){
         assert(run.phase==Champion);
         advance(run,1,ContinueRun);
         assert(run.phase==Reward && run.endless);
-        advance(run,30,Three|Two|One);
+        advance(run,1,0);advance(run,30,Three|Two|One|ContinueRun);
         assert(run.level==6 && run.upgrades[0]==5 && !run.upgrades[1] && !run.upgrades[2]);
         advance(run,3600);
         assert(run.phase==Defeat && run.wins()==5);
@@ -198,7 +198,9 @@ int main(){
         match.think=100;
         auto wound=[&](Zone target){
             attacker.target=target;
-            attacker.start(Slash,1,false);match.strike(attacker,victim,.29f);
+            attacker.start(Slash,1,false);
+            // Repeated heavy attacks exhaust the fighter and delay contact.
+            match.strike(attacker,victim,attacker.wind+.01f);
         };
         wound(Arm);wound(Arm);
         int base=who?0:4;
@@ -236,9 +238,18 @@ int main(){
     advance(g,1,Aim);advance(g,1,0);advance(g,1,Aim);
     assert(g.a.target==Leg);
     g.round();
-    for(int i=0;i<1500 && g.phase==Fight;i++)g.tick(1.f/60,Forward|Focus|((i%94)<48?Heavy:0));
+    // Long held thrusts must consume breath and remain punishable.
+    Game greedy=g;
+    float low=greedy.a.breath;
+    for(int i=0;i<1500 && greedy.phase==Fight;i++){
+        greedy.tick(1.f/60,Forward|Focus|((i%94)<48?Heavy:0));
+        low=fminf(low,greedy.a.breath);
+    }
+    assert(low<28 && greedy.hits && greedy.phase==Defeat && !greedy.purse.gold);
+    // Shorter thrusts leave a usable opening in the same duel.
+    for(int i=0;i<1500 && g.phase==Fight;i++)g.tick(1.f/60,Forward|Focus|((i%72)<26?Heavy:0));
     assert(g.phase==Reward);
-    advance(g,64);advance(g,1,One);assert(g.level==2&&g.a.power>1);
+    advance(g,64);advance(g,1,One|ContinueRun);assert(g.level==2&&g.a.power>1);
     advance(g,3000);assert(g.phase==Defeat);
     puts("button-driven duel, AI victory and stage transition OK");
     Mesh m;g.burst(g.a.p,2,100);
