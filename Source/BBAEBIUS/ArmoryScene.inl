@@ -8,6 +8,7 @@ struct FArmoryScene {
     AActor* Room=nullptr;
     UProceduralMeshComponent *Tray=nullptr,*Hands=nullptr,*Goods[Sand::Armorer::Count]={};
     UPointLightComponent *Lamp[2]={};
+    UPointLightComponent *DoorLight=nullptr,*CounterLight=nullptr,*Clerestory=nullptr;
     TArray<FVector> Points,Normals;
     TArray<FColor> SleeveShade;
     Sand::Mesh Gloves;
@@ -17,6 +18,7 @@ struct FArmoryScene {
         Room=nullptr;Tray=Hands=nullptr;
         for(auto& Item:Goods)Item=nullptr;
         for(auto& Wick:Lamp)Wick=nullptr;
+        DoorLight=CounterLight=Clerestory=nullptr;
         Points.Empty();Normals.Empty();SleeveShade.Empty();
     }
     void Build(UWorld* World){
@@ -52,14 +54,20 @@ struct FArmoryScene {
             Lamp[I]=Light(WorldPoint(Sand::Shop::Light[I]),FLinearColor(1.f,.52f,.23f),430,510,18,true);
         // Diffuse skylight leaking in from the arena door. The aperture
         // behind the counter stays dark, with only gloves and sleeves lit.
-        Light(FVector(-300,162,208),FLinearColor(.58f,.76f,1.f),215,390,75,false);
-        Light(FVector(-114,-55,205),FLinearColor(1.f,.83f,.61f),182,225,32,true);
+        DoorLight=Light(FVector(-300,162,208),FLinearColor(.58f,.76f,1.f),215,390,75,false);
+        CounterLight=Light(FVector(-114,-55,205),FLinearColor(1.f,.83f,.61f),182,225,32,true);
+        Clerestory=Light(FVector(-416,132,276),FLinearColor(.87f,.91f,1.f),155,325,48,false);
     }
     void Frame(UWorld* World,AArenaView* View,const Sand::Shop::Visit& V,float Aspect){
         if(!Room)Build(World);
+        // Absolute phase, so cancellation and a resumed night need no light history.
+        const float Night=V.night();
+        DoorLight->SetIntensity(FMath::Lerp(215.f,12.f,Night));
+        CounterLight->SetIntensity(FMath::Lerp(182.f,17.f,Night));
+        Clerestory->SetIntensity(FMath::Lerp(155.f,8.f,Night));
         for(int I=0;I<2;++I){
             const float T=V.age+I*.79f;
-            Lamp[I]->SetIntensity(430+17*FMath::Sin(T*4.4f)+9*FMath::Cos(T*14.3f));
+            Lamp[I]->SetIntensity(FMath::Lerp(430.f,166.f,Night)+17*FMath::Sin(T*4.4f)+9*FMath::Cos(T*14.3f));
         }
         const bool Visible=V.reach>.0001f;
         Tray->SetVisibility(Visible,false);
@@ -100,8 +108,8 @@ struct FArmoryScene {
         if(Hands)Hands->SetVisibility(Visible,false);
         auto* Camera=View->GetCameraComponent();
         auto& Post=Camera->PostProcessSettings;
-        Post.AutoExposureBias=.42f;
-        Post.VignetteIntensity=.37f;
+        Post.AutoExposureBias=FMath::Lerp(.42f,-.78f,Night);
+        Post.VignetteIntensity=FMath::Lerp(.37f,.63f,V.prone());
         Post.ColorSaturation=FVector4(1,1,1,.92f);
         Post.DepthOfFieldFocalDistance=FMath::Lerp(255.f,140.f,V.focus());
         Post.DepthOfFieldFstop=FMath::Lerp(6.f,3.2f,V.focus());
