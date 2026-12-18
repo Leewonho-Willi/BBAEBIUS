@@ -1,4 +1,4 @@
-"""Assign one UE job on demand. No scheduled service, PR, or game-branch push.
+"""Resume an active job or advance to a fresh branch after submission. No scheduled service, PR, or game-branch push.
 
 Start in a fresh dedicated checkout with a writable origin. A regular fast-forward
 push to the queue serializes claims. Competing writers must read it again.
@@ -16,7 +16,10 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 SPEC = json.loads((ROOT / "Docs/Jobs.json").read_text(encoding="utf-8-sig"))
-JOBS = SPEC["jobs"]
+EXTRA = SPEC.get("backlog", {})
+if set(EXTRA).intersection(SPEC["jobs"]):
+    raise ValueError("Duplicate job code.")
+JOBS = {**SPEC["jobs"], **EXTRA}
 ROUND = SPEC["round"]
 FILE = "Docs/Assignments.json"
 REF = "refs/heads/team/queue"
@@ -77,13 +80,35 @@ def validate(board):
                 job["branch"] != branch_for(seat, token) or
                 not re.fullmatch("[0-9a-f]{40}|[0-9a-f]{64}", job["base"])):
             fail("Invalid job record for " + seat)
+        if job["state"] == "review" and not re.fullmatch("[0-9a-f]{40}|[0-9a-f]{64}", job.get("revision", "")):
+            fail("Missing review commit for " + seat)
     return board
+
+
+def unpack(board):
+    # Older clients know the first eight keys and preserve other top-level fields.
+    core = board.get("claims")
+    extra = board.pop("backlog", {})
+    if (not isinstance(core, dict) or not isinstance(extra, dict) or
+            not set(core).issubset(SPEC["jobs"]) or not set(extra).issubset(EXTRA)):
+        fail("작업 목록이 다릅니다. 최신 main의 Docs/TEAM.md를 확인하세요.")
+    board["claims"] = {**core, **extra}
+    return validate(board)
+
+
+def pack(board):
+    data = dict(validate(board))
+    data["claims"] = {k: v for k, v in board["claims"].items() if k in SPEC["jobs"]}
+    extra = {k: v for k, v in board["claims"].items() if k in EXTRA}
+    if extra:
+        data["backlog"] = extra
+    return data
 
 
 def read():
     git("fetch", "--no-tags", "--no-write-fetch-head", "origin", REF + ":" + TRACK)
     head = git("rev-parse", TRACK)
-    return head, validate(json.loads(git("show", head + ":" + FILE)))
+    return head, unpack(json.loads(git("show", head + ":" + FILE)))
 
 
 def branch_for(seat, token):
@@ -98,7 +123,7 @@ def job_paths(seat):
 
 def update(parent, board, seat, action):
     # Never use the developer's index or write the state file into their tree.
-    content = (json.dumps(validate(board), ensure_ascii=False, indent=2) + "\n").encode()
+    content = (json.dumps(pack(board), ensure_ascii=False, indent=2) + "\n").encode()
     blob = git("hash-object", "-w", "--stdin", data=content)
     with tempfile.TemporaryDirectory(prefix="bb-queue-") as tmp:
         env = {"GIT_INDEX_FILE": str(Path(tmp) / "index")}
@@ -124,25 +149,114 @@ def describe(seat, value):
     job = JOBS[seat]
     print(seat, job["title"], value["state"])
     print(value["branch"], value["base"])
+    if value["state"] != "active":
+        print("제출 완료", value.get("revision", ""))
+        print("이 브랜치를 보존하고 연속 작업이면 지금 python Scripts/Claim.py next 를 실행하세요.")
+        return
     print("구현 목표", job["goal"])
     print("통과 기준", job["accept"])
     print("담당 파일", *job_paths(seat), sep="\n  ")
-    print("Docs/TEAM.md를 읽고 담당 기능과 독립 C++17 테스트를 지금 구현하세요.")
+    print("지금 구현하고 테스트하세요. 검토와 전송 후 review, 연속 작업이면 바로 next 를 실행하세요.")
 
 
-def bind(seat, value, token):
-    if value["ticket"] != token:
-        fail("Claim ticket does not match this checkout.")
-    target = value["branch"]
-    current = git("branch", "--show-current")
-    if current != target:
-        if git("status", "--porcelain") or git("rev-parse", "HEAD") != value["base"]:
-            fail("Preserving local changes. Resume with the original clean base.")
-        git("switch", "-c", target)
+def main_head():
+    track = "refs/remotes/origin/main"
+    git("fetch", "--no-tags", "--no-write-fetch-head", "origin", "refs/heads/main:" + track)
+    return git("rev-parse", track)
+
+
+def holds(jobs, token):
+    return next((s for s, v in jobs.items() if v["ticket"] == token), "")
+
+
+def matches_remote(item, sha):
+    return git("ls-remote", "origin", "refs/heads/" + item["branch"]).split()[:1] == [sha]
+
+
+def can_leave(previous, base):
+    if git("status", "--porcelain"):
+        fail("변경 파일이 남아 있습니다. 먼저 현재 작업의 변경을 확인하세요. No switch.")
+    branch = git("branch", "--show-current")
+    head = git("rev-parse", "HEAD")
+    if previous:
+        if previous["state"] == "active":
+            fail("현재 작업을 먼저 검토 대기에 올리세요.")
+        revision = previous.get("revision", "")
+        # A clean checkout may still contain unpushed commits.
+        if branch == previous["branch"]:
+            if head != revision:
+                fail("현재 커밋이 제출본과 다릅니다. 추가 작업을 확인하세요.")
+        elif branch not in ("main", "") or head != base:
+            fail("현재 브랜치가 제출본 또는 최신 main과 다릅니다.")
+        local = git("rev-parse", "--verify", "refs/heads/" + previous["branch"], allow=True)
+        if local and local != revision:
+            fail("이전 작업의 로컬 브랜치에 다른 커밋이 있습니다. 먼저 확인하세요.")
+        if previous["state"] == "review" and not matches_remote(previous, revision):
+            fail("제출한 브랜치가 원격 검토본과 다릅니다. 먼저 확인하세요.")
+    elif branch not in ("main", "team/ue59", "") or head != base:
+        fail("최신 main의 깨끗한 전용 복제본에서 시작하세요.")
+
+
+def bind(seat, item, previous):
+    if item["state"] != "active":
+        fail("이미 제출한 작업입니다. 연속 작업은 next 를 실행하세요.")
+    target = item["branch"]
+    if git("branch", "--show-current") != target:
+        can_leave(previous, item["base"])
+        git("switch", "--no-overwrite-ignore", "--no-track", "-c", target, item["base"])
+    # Keep pending until all writes succeed, even across an interrupted switch.
     config("seat", seat)
-    config("base", value["base"])
-    config("ticket", token)
-    describe(seat, value)
+    config("base", item["base"])
+    config("ticket", item["ticket"])
+    config("pending", "")
+    describe(seat, item)
+
+
+def reserve(jobs, supplied):
+    current = config("ticket")
+    prior = holds(jobs, current)
+    pending = config("pending")
+    old_seat = config("seat")
+    if supplied and not re.fullmatch("[0-9a-f]{24}", supplied):
+        fail("Expected a verified 24-digit connector ticket.")
+    if pending and not re.fullmatch("[0-9a-f]{24}", pending):
+        fail("Malformed pending ticket.")
+    if not prior and old_seat and not holds(jobs, pending):
+        fail("Lease no longer active. Do not continue editing.")
+    previous = jobs.get(prior)
+    if previous and previous["state"] == "active":
+        if supplied and current != supplied:
+            fail("이미 진행 중인 일이 있습니다. 기존 작업부터 제출하세요.")
+        if git("branch", "--show-current") != previous["branch"] and old_seat:
+            fail("진행 중인 작업 폴더를 확인하세요. " + previous["branch"])
+        return bind(prior, previous, None)
+    # An old failed first push used arena.ticket directly, without arena.seat.
+    target = supplied or pending or (current if not old_seat and not prior else "")
+    seat = holds(jobs, target)
+    if seat:
+        if supplied and pending and target != pending and holds(jobs, pending):
+            fail("다른 예약이 대기 중입니다. 먼저 next 를 다시 실행하세요.")
+        item = jobs[seat]
+        if item["state"] != "active":
+            fail("이미 제출한 작업입니다. 연속 작업은 next 를 실행하세요.")
+        if git("branch", "--show-current") != item["branch"] and main_head() != item["base"]:
+            # The reservation is durable. Fetch main for its history, keep the recorded base.
+            git("rev-parse", "--verify", item["base"] + "^{commit}")
+        config("pending", target)
+        return bind(seat, item, previous)
+    if supplied:
+        fail("No confirmed reservation with that ticket.")
+    seat = next((s for s in JOBS if s not in jobs), "")
+    if not seat:
+        fail("All jobs already assigned. 빈 작업이 없습니다. 기존 브랜치를 보존했습니다.")
+    base = main_head()
+    can_leave(previous, base)
+    if json.loads(git("show", base + ":Docs/Jobs.json")) != SPEC:
+        fail("작업 목록이 갱신되었습니다. 최신 main의 Docs/TEAM.md에 따라 전환하세요.")
+    token = target or secrets.token_hex(12)
+    config("pending", token)
+    jobs[seat] = dict(ticket=token, state="active", branch=branch_for(seat, token), base=base)
+    return seat, token, previous
 
 
 def run(action, supplied):
@@ -153,33 +267,17 @@ def run(action, supplied):
             entry = board["claims"].get(key, {})
             print(key, entry.get("state", "available"), job["title"], entry.get("branch", ""))
         return
-    if action == "start" and not config("ticket"):
-        if config("seat") or git("status", "--porcelain"):
-            fail("Use a clean, separate clone for each session. Existing work is safe.")
-        if git("branch", "--show-current") not in ("main", "team/ue59"):
-            fail("Start from main or team/ue59 in a new checkout.")
-        # Persist first so a dropped network acknowledgement cannot consume two jobs.
-        config("ticket", secrets.token_hex(12))
-    token = supplied or config("ticket")
-    if not re.fullmatch("[0-9a-f]{24}", token):
-        fail("Missing local claim. Run start or bind with a verified ticket.")
-    for attempt in range(24):
+    for attempt in range(32):
         parent, board = read()
         jobs = board["claims"]
-        seat = next((s for s, v in jobs.items() if v["ticket"] == token), "")
-        if action in ("start", "bind"):
-            if seat:
-                return bind(seat, jobs[seat], token)
-            if action == "bind" or config("seat"):
-                fail("Lease no longer active. Do not continue editing.")
-            seat = next((s for s in JOBS if s not in jobs), "")
-            if not seat:
-                fail("All eight jobs are already assigned. Existing work was not changed.")
-            if git("status", "--porcelain"):
-                fail("Working files changed while claiming a task. No assignment made.")
-            jobs[seat] = dict(ticket=token, state="active", branch=branch_for(seat, token),
-                              base=git("rev-parse", "HEAD"))
+        if action in ("start", "next", "bind"):
+            result = reserve(jobs, supplied)
+            if not result:
+                return
+            seat, token, previous = result
         else:
+            token = config("ticket")
+            seat = holds(jobs, token)
             if not seat or config("seat") != seat or git("branch", "--show-current") != jobs[seat]["branch"]:
                 fail("Checkout, branch and queue entry must agree.")
             if action == "review":
@@ -191,9 +289,10 @@ def run(action, supplied):
                 if jobs[seat]["state"] == "done":
                     fail("Completed assignment.")
                 sha = git("rev-parse", "HEAD")
-                ref = "refs/heads/" + jobs[seat]["branch"]
-                if git("ls-remote", "origin", ref).split()[:1] != [sha]:
+                if not matches_remote(jobs[seat], sha):
                     fail("Remote feature branch does not yet match the reviewed commit.")
+                if jobs[seat]["state"] == "review" and jobs[seat].get("revision") == sha:
+                    return describe(seat, jobs[seat])
                 jobs[seat].update(state="review", revision=sha)
             elif action == "release":
                 if (jobs[seat]["state"] != "active" or git("status", "--porcelain") or
@@ -201,7 +300,7 @@ def run(action, supplied):
                     fail("Only an unused, clean assignment may be returned.")
                 del jobs[seat]
         if not update(parent, board, seat, action):
-            time.sleep(.02 + secrets.randbelow(200) / 1000 + attempt * .017)
+            time.sleep(.02 + secrets.randbelow(250) / 1000 + attempt * .023)
             continue
         _, confirmed = read()
         live = confirmed["claims"].get(seat)
@@ -212,16 +311,19 @@ def run(action, supplied):
             return
         if not live or live["ticket"] != token:
             fail("Concurrent assignment changed. Inspect the queue before editing.")
-        if action == "start":
-            return bind(seat, live, token)
+        if action in ("start", "next"):
+            return bind(seat, live, previous)
+        if live["state"] != "review" or live.get("revision") != sha:
+            fail("Review changed. Check the queue.")
         describe(seat, live)
         return
     fail("The queue is busy. Retry in this same checkout.")
 
 
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["status", "start", "bind", "review", "release"])
+    parser.add_argument("action", choices=["status", "start", "next", "bind", "review", "release"])
     parser.add_argument("--ticket", help="Public reservation ID, only for the GitHub connector bind flow.")
     args = parser.parse_args()
     if bool(args.ticket) != (args.action == "bind"):

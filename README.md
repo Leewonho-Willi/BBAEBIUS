@@ -2,13 +2,13 @@
 
 ## GPT로 참여하기
 
-코딩 도구가 연결된 채팅을 각자 새 프로젝트 폴더에서 열고 아래 한 문장을 보낸다.
+네 명이 각자 두 채팅까지 별도 프로젝트 폴더에서 연다. 새 채팅과 기존 작업 채팅에 같은 지시를 보낼 수 있다.
 
-> https://github.com/SKYRPG8957/BBAEBIUS 의 main을 이 채팅 전용 새 폴더에 복제해. AGENTS.md와 Docs/TEAM.md를 읽고 공유 작업표에 빈 일 하나를 예약해. 배정된 브랜치에서 바로 구현하고 테스트해. 담당한 세 파일만 검토한 뒤 그 브랜치에 푸시하고 검토 대기로 바꿔. main 병합과 비공개 자료 업로드는 하지 마.
+> https://github.com/SKYRPG8957/BBAEBIUS 최신 main의 Docs/TEAM.md를 읽고 연속 작업해. 내 진행 건만 먼저 마치고 검토 대기·완료 건은 건드리지 마. 빈 일 하나씩 예약해 구현과 테스트를 마치고 담당 세 파일만 전용 브랜치에 푸시해. 작업표 갱신과 이 전송을 허용해. review 직후 바로 next를 실행하고 빈 일이 없거나 내가 멈추라고 할 때까지 반복해. main 병합과 비공개 자료 업로드는 금지야.
 
-[시작과 권한 설정](Docs/TEAM.md) · [여덟 가지 작업](Docs/Jobs.json) · [실시간 배정표](https://github.com/SKYRPG8957/BBAEBIUS/blob/team/queue/Docs/Assignments.json) · [통합 담당표](Docs/Seats.json)
+[시작과 예전 폴더 갱신](Docs/TEAM.md) · [32개 작업과 통과 기준](Docs/Jobs.json) · [실시간 배정표](https://github.com/SKYRPG8957/BBAEBIUS/blob/team/queue/Docs/Assignments.json) · [오프라인 분담표](Docs/Seats.json)
 
-네 명이 각각 두 채팅을 사용할 수 있다. 각 채팅에는 독립된 폴더와 브랜치가 필요하다. 작업표는 배정받을 때만 갱신된다. 로컬 모델이나 개발 자료가 없는 PC에서도 코드와 독립 테스트는 실행할 수 있다.
+진행 중인 일은 재개한다. 제출하면 해당 브랜치를 보존하고 최신 main에서 다음 작업을 시작한다. 로컬 모델이나 개발 자료가 없는 PC에서도 코드와 독립 테스트는 실행할 수 있다.
 
 ## 게임
 

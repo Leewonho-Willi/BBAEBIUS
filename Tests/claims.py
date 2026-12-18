@@ -55,28 +55,105 @@ def test(box):
     assert ids == {a + b for a in "ABCD" for b in "12"}, assigned
     assert git(origin, "rev-parse", "main") == base
     assert git(origin, "diff", "--name-only", "main", "team/queue") == "Docs/Assignments.json"
-    assert "already assigned" in session(clones[8], ok=False)
     assert session(clones[0]) == assigned[0]
     assert not git(clones[0], "status", "--porcelain")
     assert "Released" in session(clones[2], "release")
     assert session(clones[8]).split()[0] == assigned[2].split()[0]
     assert "no longer active" in session(clones[2], ok=False)
+    print("8 unique active jobs. Release and active retries passed.", flush=True)
+
+    def snapshot():
+        return json.loads(git(origin, "show", "team/queue:Docs/Assignments.json"))
+
+    def submit(i):
+        path = clones[i]
+        files = [s.strip() for s in assigned[i].splitlines() if s.startswith("  ")]
+        assert len(files) == 3
+        for rel in files:
+            file = path / rel
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_text("sandbox\n")
+        assert session(path, "next") == assigned[i]
+        session(path, "review", ok=False)
+        git(path, "add", "--", *files)
+        git(path, "commit", "-qm", "job")
+        session(path, "review", ok=False)
+        git(path, "push", "origin", "HEAD")
+        review = session(path, "review")
+        assert "review" in review and "next" in review and "담당 파일" not in review
+        return git(path, "branch", "--show-current"), git(path, "rev-parse", "HEAD")
+
+    four = [0, 1, 3, 4]
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        saved = list(pool.map(submit, four))
+    before = snapshot()
+    assert len(before["claims"]) == 8 and "backlog" not in before
     first = clones[0]
-    for rel in [s.strip() for s in assigned[0].splitlines() if s.startswith("  ")]:
-        file = first / rel
-        file.parent.mkdir(parents=True, exist_ok=True)
-        file.write_text("sandbox\n")
-    session(first, "review", ok=False)
-    git(first, "add", ".")
-    git(first, "commit", "-qm", "job")
-    session(first, "review", ok=False)
-    git(first, "push", "origin", "HEAD")
+    tip = git(origin, "rev-parse", "team/queue")
     assert "review" in session(first, "review")
     session(first, "release", ok=False)
-    snapshot = json.loads(git(origin, "show", "team/queue:Docs/Assignments.json"))
-    assert len(snapshot["claims"]) == 8
+    (first / "untracked").write_text("preserve")
+    session(first, "next", ok=False)
+    assert (first / "untracked").read_text() == "preserve"
+    (first / "untracked").unlink()
+    assert git(origin, "rev-parse", "team/queue") == tip
     assert git(origin, "rev-parse", "main") == base
-    print("QUEUE PASS 8 unique concurrent claims, retry, full queue, one return, review check, SHA-256 main preserved.")
+    # A real change to main must be used by every subsequent branch.
+    (master / "version").write_text("new")
+    git(master, "add", "version")
+    git(master, "commit", "-qm", "new base")
+    git(master, "push", str(origin), "main")
+    latest = git(origin, "rev-parse", "main")
+    git(first, "fetch", "--no-tags", "origin", "main")
+    git(first, "switch", "--detach", "FETCH_HEAD")
+    print("4 reviews, idempotent retry, clean tree and new main checks passed.", flush=True)
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        more = list(pool.map(lambda i: session(clones[i], "start" if i % 2 else "next"), four))
+    assert {r.split()[0] for r in more} == {"E1", "E2", "F1", "F2"}, more
+    after = snapshot()
+    assert after["claims"] == before["claims"] and len(after["backlog"]) == 4
+    for i, (branch, sha), message in zip(four, saved, more):
+        path = clones[i]
+        assert git(path, "rev-parse", branch) == sha == git(origin, "rev-parse", branch)
+        assert git(path, "rev-parse", "HEAD") == latest
+        assert session(path, "next") == message
+    # Simulate a dropped response to a successful remote write before switching.
+    second = clones[1]
+    lock = after["backlog"][more[1].split()[0]]
+    previous = after["claims"][assigned[1].split()[0]]
+    for key, value in (("seat", assigned[1].split()[0]), ("ticket", previous["ticket"]),
+                       ("pending", lock["ticket"])):
+        git(second, "config", "--local", "arena." + key, value)
+    git(second, "switch", previous["branch"])
+    # The branch has not yet been created at the simulated interruption.
+    git(second, "branch", "-m", lock["branch"], "interrupted-empty-branch")
+    assert session(second, "next") == more[1]
+    assert snapshot() == after
+    # A connector cannot bind an old submitted ticket or skip its active assignment.
+    for token in (previous["ticket"], after["backlog"][more[0].split()[0]]["ticket"]):
+        execute(second, sys.executable, "-X", "utf8", "Scripts/Claim.py", "bind", "--ticket", token, ok=False)
+    assert snapshot() == after
+    print("4 concurrent continuations and lost acknowledgement recovery passed.", flush=True)
+
+    def change_queue(data):
+        other = box / "queue"
+        if not other.exists():
+            git(box, "clone", "--no-local", "-b", "team/queue", str(origin), str(other))
+        (other / "Docs/Assignments.json").write_text(json.dumps(data))
+        git(other, "commit", "-qam", "fixture")
+        git(other, "push", "origin", "HEAD")
+
+    extra = json.loads((master / "Docs/Jobs.json").read_text())["backlog"]
+    for n, seat in enumerate(extra, 10):
+        token = f"{n:024x}"
+        after["backlog"].setdefault(seat, dict(ticket=token, state="active", base=latest,
+                                             branch="work/" + seat.lower() + "/arena-01-" + token[:10]))
+    after["backlog"][more[0].split()[0]].update(state="done", revision=latest)
+    change_queue(after)
+    assert "already assigned" in session(first, "next", ok=False)
+    assert snapshot() == after and git(origin, "rev-parse", "main") == latest
+    assert "available" not in session(first, "status")
+    print("QUEUE PASS 8 independent clients, 4 new tasks, retries, handoff, full backlog and SHA-256 main preserved.")
 
 
 if __name__ == "__main__":
