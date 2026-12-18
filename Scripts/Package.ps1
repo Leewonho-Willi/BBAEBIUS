@@ -77,7 +77,18 @@ Initialize-ArenaAssets 'BuildSoldier' @('SK_Levy')
 Initialize-ArenaAssets 'ImportHorse' @('Warhorse\Warhorse\SkeletalMeshes\Warhorse','Warhorse\Warhorse\SkeletalMeshes\WarhorseGallop')
 Initialize-ArenaAssets 'BuildWeather' @('M_WetHair','M_WetCoat')
 Initialize-ArenaAssets 'BuildFaces' @('M_Course','M_Cast','Faces')
-Initialize-ArenaAssets 'BuildGallery' @('M_Gallery','M_SkinShade','M_ClothShade')
+Initialize-ArenaAssets 'BuildGallery' @('M_GalleryWave','M_SkinShade','M_ClothShade')
 & $Uat BuildCookRun "-project=$Project" -noP4 -platform=Win64 "-clientconfig=$Configuration" -build -cook -map=/Engine/Maps/Entry -stage -pak -archive "-archivedirectory=$Destination" -unattended -utf8output -NoCompileEditor -nocompile -WaitForUATMutex '-AdditionalCookerOptions=-SkipZenStore -CoreLimit=6' '-ubtargs=-WaitMutex -MaxParallelActions=3' -nodebuginfo
 if($LASTEXITCODE){throw "Packaging failed ($LASTEXITCODE)"}
+$Movie=Join-Path $Root 'Content\Movies\BbaebiusPrologue.mp4'
+if(Test-Path -LiteralPath $Movie){
+    if((Get-Item -LiteralPath $Movie).Length -lt 1024){throw 'Fetch the full prologue MP4 with Git LFS before packaging.'}
+    # Electra opens a local file. Also support staging profiles that pack Movies into a container.
+    $MovieFolder=Join-Path $Destination 'Windows\BBAEBIUS\Content\Movies'
+    $StagedMovie=Join-Path $MovieFolder 'BbaebiusPrologue.mp4'
+    if(!(Test-Path -LiteralPath $MovieFolder)){New-Item -ItemType Directory -Path $MovieFolder | Out-Null}
+    if(!(Test-Path -LiteralPath $StagedMovie) -or (Get-FileHash -LiteralPath $StagedMovie).Hash -ne (Get-FileHash -LiteralPath $Movie).Hash){
+        Copy-Item -LiteralPath $Movie -Destination $StagedMovie -Force
+    }
+}
 Write-Output (Join-Path $Destination 'Windows\BBAEBIUS.exe')

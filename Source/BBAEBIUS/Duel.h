@@ -1,5 +1,6 @@
 #pragma once
 #include <math.h>
+#include "../Studio/Prologue/Entry.h"
 
 namespace Sand {
 constexpr float Tau = 6.283185307f;
@@ -76,6 +77,7 @@ struct Fighter {
     }
     int target=Chest,move=Slash,weapon=0,held=0;
     bool block=false,severed=false;
+    int guardZone=Chest;
     void decay(float dt){
         float* timers[]={&stun,&broken,&slow,&winded,&locked,&root,&knock,&flash,&dodge,&cool,&recoil,&parry};
         for(float* t:timers)*t=cap(*t-dt,0,99);
@@ -260,9 +262,19 @@ struct Climate {
 struct Game {
     Climate climate;
     V drift;
+    ArenaStory::Entry entry;
+    bool requestEntry=false;
     Fighter a,b;
     Dice rng;
     int level=1,phase=Fight,prev=0,sounds=0,count=0,upgrades[3]={};
+    // One bit per fighter. Preserve both actors' events through all physics
+    // substeps, including a final hit that interrupts the attack animation.
+    int steps=0,rightStep=0,swishes=0,contacts=0,blocks=0,deflections=0;
+    float strikeSpeed[2]={};
+    void clearSounds(){
+        sounds=steps=rightStep=swishes=contacts=blocks=deflections=0;
+        strikeSpeed[0]=strikeSpeed[1]=0;
+    }
     float time=0,wait=0,think=0,cheer=0,shake=0,impact=0,orbit=1,frame=0;
     float yaw=0,elevation=0,elapsed=0,perfect=0;
     int hits=0,parries=0;
@@ -282,6 +294,7 @@ struct Game {
         for(auto& n:upgrades)n=0;
         round();
     }
+    bool playerView=false,firstView=false,freeLook=false;
     bool focused=false,field=false;
     V travel;
     float dashBuild=0,engage=0,roundTime=0;
@@ -300,9 +313,9 @@ struct Game {
     V forward()const{return dir(yaw);}
     // Mouse deltas are radians per input sample, not rates per simulation step.
     void rotateView(float horizontal,float vertical){
-        if(phase!=Fight||focused)return;
+        if(!playerView&&(phase!=Fight||focused))return;
         yaw=fmodf(yaw+horizontal,Tau);
-        elevation=cap(elevation+vertical,-.19f,.61f);
+        elevation=playerView?cap(elevation+vertical,-1.32f,1.42f):cap(elevation+vertical,-.19f,.61f);
     }
     void trackEnemy(){
         V line=b.p-a.p;
@@ -323,6 +336,8 @@ struct Game {
     }
     Game(){round();}
     void round(){
+        clearSounds();
+        entry.reset(requestEntry&&playerView&&field&&level==1&&!endless);
         a=Fighter{}; b=Fighter{};
         yaw=elevation=0;focused=false;
         a.p={-1.65f,0,0}; b.p={1.65f,0,0}; a.face={1,0,0};b.face={-1,0,0};
@@ -334,6 +349,10 @@ struct Game {
             yaw=bearings[style()];
             a.face=dir(yaw);b.face=a.face*(-1);
             a.p=a.face*(-approach(style())*.59f); b.p=a.p+a.face*approach(style());
+            if(entry.enabled){
+                a.p={ArenaStory::Entry::Start,0,0};
+                b.p=a.p+a.face*approach(0);
+            }
             parked=a.p;horseYaw=yaw;
         }
         if(field){
@@ -376,6 +395,7 @@ struct Game {
         f.swing=fmaxf(0,f.swing-dt);
         if(old>.38f && f.swing<=.38f){
             sounds|=Whoosh;
+            swishes|=(&f==&a?1:2);
             V line=t.p-f.p;
             if(line.len()>f.reach())return;
             V toward=line.unit();
@@ -391,6 +411,12 @@ struct Game {
             if(field && zone==Leg && f.move==Slash && d>.68f && !t.legLost && !t.ankle &&
                 (f.ankle || f.force>.92f))t.loseFoot(dot(t.face.right(),toward)<0);
             if(d<0)return;
+            // Contact is heard at the struck fighter, not the sword hand.
+            int index=&t==&a?0:1;
+            contacts|=1<<index;
+            strikeSpeed[index]=10.f*t.trauma.kick;
+            if(d==0)blocks|=1<<index;
+            if(timed&&d==0)deflections|=1<<index;
             detach(t,toward*((.7f+.7f*f.force)*t.trauma.kick));
             if(d>0 && t.trauma.descending())t.trauma.impulse=t.trauma.impulse*t.trauma.kick;
             if(timed && d==0){
@@ -418,7 +444,10 @@ struct Game {
         if(f.held||f.block)v=v*.44f;
         if(f.slow)v=v*.43f;
         if(f.lung)v=v*(.55f+.004f*f.breath);
-        if(f.swing&&!f.mounted&&!f.prone())v=f.face*(f.swing>.38f && f.swing<.53f?2.7f:0);
+        if(f.swing&&!f.mounted&&!f.prone()){
+            if(playerView && &f==&a)v=v*(f.swing>.38f?.44f:.57f);
+            else v=f.face*(f.swing>.38f && f.swing<.53f?2.7f:0);
+        }
         if(f.knock)v=f.trauma.contact?f.trauma.impulse*sq(1-f.trauma.low)*(f.trauma.descending()?1.f:0.f):f.face*(-3.3f);
         if(f.dodge)v=f.dashDir*5.3f;
         if(f.legLost&&f.hop&&!f.knock){
@@ -428,10 +457,19 @@ struct Game {
         v=v*((.55f+.0045f*f.warmth)*(1-.28f*f.trauma.limp-.12f*f.trauma.fatigue-.05f*f.trauma.strain));
         f.speed=v.len();
         if(f.speed>.05f)f.stride=v.unit();
+        const V Was=f.p;
         f.p=f.p+v*dt;
+        if(entry.enabled){
+            entry.collide(Was.x,Was.y,f.p.x,f.p.y);
+            if(dt>0)f.speed=(f.p-Was).len()/dt;
+        }
         float old=f.step;
         f.step+=dt*f.speed*3.45f;
         if(int(old*2/Tau)!=int(f.step*2/Tau)){
+            int footMask=&f==&a?1:2;
+            steps|=footMask;
+            if(int(f.step*2/Tau)&1)rightStep|=footMask;
+            else rightStep&=~footMask;
             burst(f.p,0,f.dodge?20:7);sounds|=StepDust;
         }
     }
@@ -464,7 +502,9 @@ struct Game {
             }
             return;
         }
-        roundTime+=dt;elapsed+=dt;perfect=fmaxf(0,perfect-dt);
+        if(entry.enabled)entry.tick(a.p.x,dt);
+        if(!entry.holding()){roundTime+=dt;elapsed+=dt;}
+        perfect=fmaxf(0,perfect-dt);
         readCooldown=fmaxf(0,readCooldown-dt);
         countered=fmaxf(0,countered-dt);
         opening=fmaxf(0,opening-dt);
@@ -488,16 +528,23 @@ struct Game {
             V line=b.p-a.p;
             b.face=line.unit()*(-1);
             float dist=line.len();
-            if(tap&Focus)focused=!focused;
+            if(tap&Focus){
+                if(playerView){trackEnemy();focused=false;}
+                else focused=!focused;
+            }
             if(focused)trackEnemy();
             else rotateView(dt*2.5f*(!!(keys&TurnRight)-!!(keys&TurnLeft)),0);
-            V view=forward();
+            V view=playerView&&freeLook?a.face:forward();
             V wish=(view*float(!!(keys&Forward)-!!(keys&Back))+
                 view.right()*float(!!(keys&Right)-!!(keys&Left))).unit();
             if(focused)a.face=view;
             else if(a.freeToAct()){
-                if(a.held || (keys&(Light|Heavy|Guard|Shove)))a.face=view;
+                if(playerView&&firstView&&!a.mounted)a.face=view;
+                else if(a.held || (keys&(Light|Heavy|Guard|Shove)))a.face=view;
                 else if(wish.len()>0)a.face=wish;
+            }
+            if(playerView && !a.prone()&&!a.severed){
+                a.guardZone=elevation>.34f?Leg:elevation<-.09f?Head:Chest;
             }
             if(a.prone())a.target=Leg;
             if((tap&Aim) && !a.prone() && !a.swing)a.target=(a.target+1)%4;
@@ -566,7 +613,7 @@ struct Game {
             if(field){
                 bool Push=wish.len()>.1f && !a.block && !a.swing && !a.held && !(keys&Creep) && a.freeToAct();
                 dashBuild=cap(dashBuild+dt*(Push?1.27f:-4.f));
-                float Clear=cap((dist-2.4f)/4.5f);
+                float Clear=playerView?1.f:cap((dist-2.4f)/4.5f);
                 float Run=Clear*dashBuild*dashBuild*(3-2*dashBuild);
                 float Pace=keys&Creep?1.28f:3.28f+Run*3.16f;
                 if(a.mounted){
@@ -583,7 +630,7 @@ struct Game {
                 if(a.mounted)Accel=32;
                 Accel*=1-.45f*climate.water-.72f*climate.ice;
                 travel=travel+Change.unit()*fminf(Accel*dt,Change.len());
-                if(!a.freeToAct()&&!a.mounted)travel={};
+                if(!a.freeToAct()&&!a.mounted&&!(playerView&&a.swing))travel={};
                 walk(a,travel*(1-.162f*climate.water-.04f*climate.ice),dt);
                 float Rush=cap((dist-3.8f)/7);
                 float Enemy=dist>1.72f?2.12f:dist<1.36f?-1.f:0;
@@ -593,6 +640,7 @@ struct Game {
                 V Want=b.face*Enemy+b.face.right()*Flank;
                 V Delta=Want-drift;
                 drift=drift+Delta.unit()*fminf(Delta.len(),dt*19*(1-.45f*climate.water-.72f*climate.ice));
+                if(entry.holding())drift={};
                 walk(b,drift*(1-.162f*climate.water-.04f*climate.ice),dt);
                 engage=cap(engage+dt*(dist<5?2.3f:-.96f));
             }else{
@@ -635,7 +683,7 @@ struct Game {
         }
     }
     void tick(float dt,int keys){
-        sounds=0;dt=cap(dt,0,.1f);
+        clearSounds();dt=cap(dt,0,.1f);
         while(dt>0){float step=fminf(dt,1.f/90);update(step,keys);dt-=step;}
     }
 };

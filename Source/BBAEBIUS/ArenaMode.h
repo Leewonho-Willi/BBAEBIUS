@@ -25,6 +25,16 @@ public:
     virtual void Tick(float DeltaSeconds) override;
     virtual void DrawHUD() override;
 private:
+    void OpenPrologue();
+    void ClosePrologue();
+    bool TickPrologue(float DeltaSeconds);
+    void TitleCursor(bool Visible);
+    UFUNCTION() void PrologueEnded();
+    UPROPERTY(Transient) TObjectPtr<class UMediaPlayer> StoryPlayer;
+    UPROPERTY(Transient) TObjectPtr<class UMediaTexture> StoryTexture;
+    UPROPERTY(Transient) TObjectPtr<class UMediaSoundComponent> StoryAudio;
+    UPROPERTY(Transient) TObjectPtr<class UTexture2D> Pigments;
+    UPROPERTY(Transient) TObjectPtr<class UFont> BookCanvasFont;
     FArenaRuntime* Runtime = nullptr;
     UPROPERTY() TObjectPtr<class ACameraActor> ViewCamera;
     UPROPERTY() TObjectPtr<class UProceduralMeshComponent> Geometry;
