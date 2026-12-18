@@ -2,7 +2,17 @@
 if(R.InArmory()){
     auto& Visit=R.Visit;
     Visit.openCatalog(G);
+    Visit.enterRoom(G);
     using State=Sand::Shop::Visit;
+    if(Visit.resting()){
+        // Keep the controls legible over the eyelid fade, not behind it.
+        DrawRect(C(0,0,0,Visit.fade()),0,0,W,H);
+        if(Visit.stage==State::Recline)
+            Text(TEXT("S   일어나기 (취소)       ENTER   아침으로 건너뛰기"),720,743,16,Paper);
+        else if(Visit.stage==State::Night||Visit.stage==State::Dawn)
+            Text(TEXT("ENTER   아침으로 건너뛰기"),720,743,16,Paper);
+        return;
+    }
     const auto& Wallet=G.purse;
     const int Item=Visit.display;
     auto Shade=[&](float Top,float Height,float Alpha){
@@ -20,7 +30,18 @@ if(R.InArmory()){
         Text(FString::Printf(TEXT("승리 보상   +%d"),Wallet.earned),CoinX-68,96,14,C(.97f,.84f,.59f,T));
     }
     if(Visit.stage==State::Explore||Visit.stage==State::Depart){
-        if(Visit.atDoor())Text(TEXT("E    경기장으로"),720,713,20,Paper);
+        if(Visit.needsBed()){
+            if(Visit.atBed())Text(TEXT("E    침대에 눕기"),720,713,20,Paper);
+            else{
+                const Sand::V ToBed=Sand::V{-3.05f,1.06f,0}-Visit.position;
+                const auto Facing=Sand::dir(Visit.yaw);
+                const float Across=Sand::dot(ToBed,Facing.right());
+                if(Visit.atDoor()&&Visit.denial>0)
+                    Text(TEXT("출정 전에 침대에서 쉬어야 합니다."),720,675,17,Paper);
+                Text(Sand::dot(ToBed.unit(),Facing)>.9f?TEXT("침대에서 휴식"):
+                    Across>0?TEXT("침대에서 휴식    ›"):TEXT("‹    침대에서 휴식"),720,718,18,Gold);
+            }
+        }else if(Visit.atDoor())Text(Visit.rested?TEXT("E    출정"):TEXT("E    경기장으로"),720,713,20,Paper);
         else if(Visit.atCounter()&&!Visit.sold)Text(TEXT("E    말 걸기"),720,713,20,Paper);
         else if(!Visit.seen&&Visit.age<5.75f)
             Text(TEXT("검투사, 이리 와 봐.  쓸 만한 게 좀 있어."),720,710,21,Paper);
