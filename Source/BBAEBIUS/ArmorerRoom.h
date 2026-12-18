@@ -98,7 +98,15 @@ struct ShopRoom {
             const bool brick=top-base<.16f;
             const Tint tint=brick?Tile:i<3?Tufa:Travertine;
             const float step=brick?.38f:.64f;
-            if(front){
+            if(&p==&West&&base==2.68f){
+                course(p,lo,.56f,base,top,step,tint);
+                course(p,2.08f,hi,base,top,step,tint);
+                // A high, limewashed light well over the cot.
+                slab(p,1.32f,2.845f,1.52f,.33f,.001f,.004f,0xcad7dc);
+                for(int bar=0;bar<=8;++bar)
+                    slab(p,.56f+.19f*bar,2.845f,.022f,.33f,.008f,.04f,Verdigris);
+                slab(p,1.32f,2.68f,1.60f,.045f,.01f,.104f,Travertine);
+            }else if(front){
                 course(p,lo,-Slot,base,top,step,tint);
                 course(p,Slot,hi,base,top,step,tint);
                 if(base>2.68f)course(p,-Slot,Slot,base,top,step,tint);
@@ -540,10 +548,64 @@ struct ShopRoom {
             hoop(m,West.at(center,1.641f,.15f),Y,Up,.043f,.007f,Bronze,12,5);
         }
     }
+    void wear(){
+        // Scuffed bronze edging below the lintel, away from moving sleeves.
+        for(int i=-12;i<=12;i++){
+            slab(North,i*.09f,1.586f,.089f,.027f,.109f,.005f,
+                shade(i%5?Bronze:Verdigris,pick(.64f,1.11f)));
+            if(i%3==0){
+                V pin=North.at(i*.09f,1.586f,.114f);
+                post(m,pin,pin-X*.006f,.009f,.006f,Brass,8);
+            }
+        }
+        for(int i=0;i<38;i++){
+            V start={pick(-3.72f,-1.61f),-1.911f,pick(.836f,.888f)};
+            tri(m,start,start+Up*.003f,start+X*pick(.05f,.21f),i%4?Pitch:0xae7650);
+        }
+        for(float x:{-3.64f,-1.53f}){
+            box({x,-1.905f,.841f},.08f,.012f,.110f,Verdigris);
+            for(float z:{.81f,.87f})post(m,{x,-1.90f,z},{x,-1.886f,z},.012f,.008f,Bronze,8);
+        }
+    }
+    void cot(){
+        // The west wall leaves a clear aisle at x=-2.60 and a clear start
+        // at (-3.54,0). The head is at +Y. Visit uses the padded footprint.
+        const V centre={-3.83f,1.38f,0};
+        for(float s:{-1.f,1.f}){
+            for(float t:{-1.f,1.f}){
+                const V foot=centre+X*(s*.351f)+Y*(t*.921f);
+                box(foot+Up*.224f,.074f,.075f,.448f,Oak);
+                box(foot+Up*.061f,.079f,.080f,.040f,Scale);
+            }
+            box(centre+X*(s*.35f)+Up*.323f,.053f,1.85f,.118f,Heartwood);
+            box(centre+Y*(s*.926f)+Up*.326f,.66f,.054f,.112f,Oak);
+        }
+        for(int i=-7;i<=7;i++)
+            box(centre+Y*(i*.12f)+Up*.348f,.68f,.092f,.024f,Oak);
+        box(centre+Up*.42f,.705f,1.772f,.12f,0xb69a6b);
+        box(centre+Y*.657f+Up*.481f,.59f,.395f,.002f,0xc1a877);
+        // Quilt and bolster, with rolled side hems and a woven border.
+        for(int layer=0;layer<2;layer++){
+            const int rows=layer?10:30;
+            auto sample=[&](int i,int j){
+                float u=(i-10)*.1f,t=float(j)/rows;
+                float bulge=(1-u*u)*4*t*(1-t);
+                if(layer)return centre+X*(.307f*u)+Y*(.45f+.42f*t)+Up*(.482f+.13f*sqrtf(cap(bulge)));
+                float h=.493f+.024f*bulge+.008f*sinf(13*u+6*t)+.004f*cosf(21*t+3*u);
+                if(i==0||i==20)h-=.153f;
+                return centre+X*(.385f*u)+Y*(-.905f+1.35f*t)+Up*h;
+            };
+            for(int i=0;i<20;i++)for(int j=0;j<rows;j++){
+                Tint dye=layer?0xd3bd93:(i==2||i==17||j==3||j==5)?0xc39751:0x743832;
+                quad(m,sample(i,j),sample(i+1,j),sample(i+1,j+1),sample(i,j+1),
+                    shade(dye,pick(.94f,1.04f)));
+            }
+        }
+    }
     void build(){
         shell();window();door();counter();
         light(0);light(1);
-        smith();shelves();hide();
+        smith();shelves();hide();wear();cot();
     }
 };
 } // namespace Interior
