@@ -26,6 +26,9 @@ if (len(JOBS) != len(SPEC["jobs"]) + len(EXTRA) + len(WORKSHOP) or
         CATALOG["round"] != SPEC["round"] or
         any(len({v[key].casefold() for v in JOBS.values()}) != len(JOBS) for key in ("module", "test"))):
     raise ValueError("Work list must match the round with unique codes, modules and tests.")
+DELIVERY = "Docs/Production.json"
+MANIFEST = json.loads((ROOT / DELIVERY).read_text(encoding="utf-8-sig"))
+PRODUCTION = {}
 ROUND = SPEC["round"]
 FILE = "Docs/Assignments.json"
 REF = "refs/heads/team/queue"
@@ -70,6 +73,34 @@ def verify_origin():
     fail("Unexpected origin. Check git remote -v before starting a session.")
 
 
+def refresh_manifest(base):
+    # Read data only. A new batch can be appended while clients are still
+    # working on an earlier release. Never execute code from the remote.
+    latest = json.loads(git("show", base + ":" + DELIVERY))
+    additions = latest["production"]
+    if (latest["round"] != ROUND or MANIFEST["round"] != ROUND or not isinstance(additions, dict)
+            or any(additions.get(k) != v for k, v in MANIFEST["production"].items())):
+        fail("작업 사양이 바뀌었습니다. 최신 main의 Docs/TEAM.md를 확인하세요.")
+    for key, task in additions.items():
+        if (not re.fullmatch(r"[A-Z]{1,4}[12]", key)
+                or not isinstance(task, dict)
+                or not re.fullmatch(r"[A-Z][a-zA-Z0-9]{1,63}", task.get("module", ""))
+                or not re.fullmatch(r"[a-z][a-z0-9_]{1,63}", task.get("test", ""))
+                or any(not isinstance(task.get(k), str) or not task[k] for k in ("title", "goal", "accept"))
+                or (key in JOBS and PRODUCTION.get(key) != task)):
+            fail("Invalid or conflicting production entry. Queue untouched.")
+    combined = {**JOBS, **additions}
+    if any(len({v[k].casefold() for v in combined.values()}) != len(combined) for k in ("module", "test")):
+        fail("Overlapping files in production list. Queue untouched.")
+    PRODUCTION.update(additions)
+    JOBS.update(additions)
+    MANIFEST.update(latest)
+
+
+class NoVacancy(ValueError):
+    pass
+
+
 def validate(board):
     if board.get("version") != 1 or board.get("round") != ROUND:
         fail("Queue generation differs from Docs/Jobs.json. Get the current project in a fresh folder.")
@@ -96,11 +127,13 @@ def unpack(board):
     core = board.get("claims")
     extra = board.pop("backlog", {})
     workshop = board.pop("workshop", {})
+    production = board.pop("production", {})
     if (not isinstance(core, dict) or not isinstance(extra, dict) or
+            not isinstance(production, dict) or not set(production).issubset(PRODUCTION) or
             not isinstance(workshop, dict) or not set(workshop).issubset(WORKSHOP) or
             not set(core).issubset(SPEC["jobs"]) or not set(extra).issubset(EXTRA)):
         fail("작업 목록이 다릅니다. 최신 main의 Docs/TEAM.md를 확인하세요.")
-    board["claims"] = {**core, **extra, **workshop}
+    board["claims"] = {**core, **extra, **workshop, **production}
     return validate(board)
 
 
@@ -113,6 +146,9 @@ def pack(board):
     workshop = {k: v for k, v in board["claims"].items() if k in WORKSHOP}
     if workshop:
         data["workshop"] = workshop
+    production = {k: v for k, v in board["claims"].items() if k in PRODUCTION}
+    if production:
+        data["production"] = production
     return data
 
 
@@ -164,13 +200,14 @@ def describe(seat, value):
         print("제출 완료", value.get("revision", ""))
         print("이 브랜치를 보존하고 연속 작업이면 지금 python Scripts/Claim.py next 를 실행하세요.")
         return
-    if seat in WORKSHOP:
-        print("공통 제작 방식", CATALOG["goal"])
-        print("공통 검사", CATALOG["accept"])
+    if seat in WORKSHOP or seat in PRODUCTION:
+        spec = CATALOG if seat in WORKSHOP else MANIFEST
+        print("공통 제작 방식", spec["goal"])
+        print("공통 검사", spec["accept"])
     print("구현 목표", job["goal"])
     print("통과 기준", job["accept"])
     print("담당 파일", *job_paths(seat), sep="\n  ")
-    print("지금 구현하고 테스트하세요. 검토와 전송 후 review, 연속 작업이면 바로 next 를 실행하세요.")
+    print("지금 구현하고 테스트하세요. 전송 후 연속 작업은 python Scripts/Claim.py finish, 한 건만 제출할 때는 review 를 실행하세요.")
 
 
 def main_head():
@@ -260,10 +297,11 @@ def reserve(jobs, supplied):
         return bind(seat, item, previous)
     if supplied:
         fail("No confirmed reservation with that ticket.")
+    base = main_head()
+    refresh_manifest(base)
     seat = next((s for s in JOBS if s not in jobs), "")
     if not seat:
-        fail("All jobs already assigned. 빈 작업이 없습니다. 기존 브랜치를 보존했습니다.")
-    base = main_head()
+        raise NoVacancy("All jobs already assigned. 빈 작업이 없습니다. 기존 브랜치를 보존했습니다.")
     can_leave(previous, base)
     if (json.loads(git("show", base + ":Docs/Jobs.json")) != SPEC or
             (seat in WORKSHOP and json.loads(git("show", base + ":Docs/Workshop.json")) != CATALOG)):
@@ -276,6 +314,27 @@ def reserve(jobs, supplied):
 
 def run(action, supplied):
     verify_origin()
+    refresh_manifest(main_head())
+    if action == "finish":
+        # Review and reserve use two independent, acknowledged pushes. If
+        # the connection drops between them, next recovers the same ticket.
+        _, board = read()
+        jobs = board["claims"]
+        seat = holds(jobs, config("ticket"))
+        if not seat or seat != config("seat"):
+            fail("No verified current assignment. Use start or next.")
+        item = jobs[seat]
+        if item["state"] == "active":
+            if git("rev-parse", "HEAD") == item["base"] and not git("status", "--porcelain"):
+                if git("branch", "--show-current") != item["branch"]:
+                    fail("Check the current branch before resuming.")
+                return describe(seat, item)
+            run("review", None)
+        try:
+            run("next", None)
+        except NoVacancy as complete:
+            print(complete)
+        return
     if action == "status":
         _, board = read()
         for key, job in JOBS.items():
@@ -338,7 +397,7 @@ def run(action, supplied):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["status", "start", "next", "bind", "review", "release"])
+    parser.add_argument("action", choices=["status", "start", "next", "bind", "review", "finish", "release"])
     parser.add_argument("--ticket", help="Public reservation ID, only for the GitHub connector bind flow.")
     args = parser.parse_args()
     if bool(args.ticket) != (args.action == "bind"):

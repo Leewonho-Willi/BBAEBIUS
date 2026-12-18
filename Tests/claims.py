@@ -37,7 +37,7 @@ def test(box):
                GIT_COMMITTER_EMAIL="seat@example.invalid", GIT_CONFIG_GLOBAL=os.devnull,
                GIT_TERMINAL_PROMPT="0", GIT_CONFIG_NOSYSTEM="1")
     git(master, "init", "--object-format=sha256", "-b", "main")
-    for f in ("Docs/Jobs.json", "Docs/Workshop.json", "Docs/Assignments.json", "Scripts/Claim.py"):
+    for f in ("Docs/Jobs.json", "Docs/Workshop.json", "Docs/Production.json", "Docs/Assignments.json", "Scripts/Claim.py"):
         (master / f).parent.mkdir(exist_ok=True)
         shutil.copy2(ROOT / f, master / f)
     git(master, "add", ".")
@@ -65,21 +65,25 @@ def test(box):
     def snapshot():
         return json.loads(git(origin, "show", "team/queue:Docs/Assignments.json"))
 
-    def submit(i):
+    def submit(i, last=None, advance=False):
         path = clones[i]
-        files = [s.strip() for s in assigned[i].splitlines() if s.startswith("  ")]
+        task = last or assigned[i]
+        files = [s.strip() for s in task.splitlines() if s.startswith("  ")]
         assert len(files) == 3
         for rel in files:
             file = path / rel
             file.parent.mkdir(parents=True, exist_ok=True)
             file.write_text("sandbox\n")
-        assert session(path, "next") == assigned[i]
-        session(path, "review", ok=False)
+        assert session(path, "next") == task
+        mode = "finish" if advance else "review"
+        session(path, mode, ok=False)
         git(path, "add", "--", *files)
         git(path, "commit", "-qm", "job")
-        session(path, "review", ok=False)
+        session(path, mode, ok=False)
         git(path, "push", "origin", "HEAD")
-        review = session(path, "review")
+        review = session(path, mode)
+        if advance:
+            return review
         assert "review" in review and "next" in review and "담당 파일" not in review
         return git(path, "branch", "--show-current"), git(path, "rev-parse", "HEAD")
 
@@ -174,10 +178,50 @@ def test(box):
         after["workshop"].setdefault(seat, dict(ticket=token, state="active", base=latest,
                                               branch="work/" + seat.lower() + "/arena-01-" + token[:10]))
     change_queue(after)
-    assert "already assigned" in session(first, "next", ok=False)
-    assert snapshot() == after and git(origin, "rev-parse", "main") == latest
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        received = list(pool.map(lambda i: submit(i, next_up[i-5], True), (5, 6)))
+    underway = snapshot()
+    assert set(underway["production"]) == {"Y1", "Y2"}
+    assert after["claims"] == underway["claims"] and after["backlog"] == underway["backlog"]
+    assert {v["state"] for k, v in underway["workshop"].items() if k in ("Q1", "Q2")} == {"review"}
+    work = [session(path, "finish") for path in clones[5:7]]
+    assert all(message.endswith(task) for message, task in zip(received, work))
+    assert snapshot() == underway
+    print("Two concurrent finish commands and clean retries passed.", flush=True)
+    source = master / "Docs/Production.json"
+    spec = json.loads(source.read_text(encoding="utf8"))
+    for n, seat in enumerate(spec["production"], 200):
+        token = f"{n:024x}"
+        underway["production"].setdefault(seat, dict(ticket=token, state="active", base=latest,
+            branch="work/" + seat.lower() + "/arena-01-" + token[:10]))
+    change_queue(underway)
+    assert "already assigned" in submit(5, work[0], True)
+    complete = snapshot()
+    assert "already assigned" in session(clones[5], "next", ok=False)
     assert "available" not in session(first, "status")
-    print("QUEUE PASS 8 independent clients, 6 follow-up tasks, retries, handoff, full backlog and workshop and SHA-256 main preserved.")
+    assert snapshot() == complete and git(origin, "rev-parse", "main") == latest
+    # A newly appended task must be visible to a client checked out at an
+    # older revision with all known work occupied. First reject a path collision.
+    key = "QAQA1"
+    original = next(iter(spec["production"].values()))
+    spec["production"][key] = dict(original)
+    def publish():
+        source.write_text(json.dumps(spec), encoding="utf8")
+        git(master, "commit", "-qam", "fixture extension")
+        git(master, "push", str(origin), "main")
+    publish()
+    assert "Overlapping files" in session(clones[5], "finish", ok=False)
+    assert snapshot() == complete
+    spec["production"][key].update(module="LastFixture", test="last_fixture")
+    publish()
+    assert key + " available" in session(clones[5], "status")
+    task = session(clones[5], "finish")
+    assert task.startswith(key + " ") and session(clones[5], "next") == task
+    assert git(clones[5], "rev-parse", "HEAD") == git(origin, "rev-parse", "main")
+    final = snapshot()
+    del final["production"][key]
+    assert final == complete
+    print("QUEUE PASS 8 independent clients, 9 follow-up tasks, finish, retries, overflow, live extension, SHA-256.")
 
 
 if __name__ == "__main__":
