@@ -84,7 +84,13 @@ int focusChanges=0;
 void selectSeries(Series kind){
     series=kind;restart();
 }
-bool finale()const{return !endless&&level==(series==Series::Story?StoryLength:FinalRound);}
+// The ten-bout fixture is retained for existing saves and replay tests.
+bool extendedStory=false;
+bool longStory()const{return extendedStory&&series==Series::Story;}
+bool finale()const{
+    if(longStory())return !endless&&storyFinale(level);
+    return !endless&&level==(series==Series::Story?StoryLength:FinalRound);
+}
 int standing(bool friendly)const{
     int n=(friendly?a:b).hp>0;
     if(card.teams())for(const Pair& lane:lanes)n+=(friendly?lane.ally:lane.rival).hp>0;
