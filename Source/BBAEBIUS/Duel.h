@@ -371,7 +371,7 @@ struct Game {
                a.swing>.38f && a.swing<.51f && (a.p-b.p).len()<=a.reach()+.14f;
     }
     int wins()const{return level-1+(phase==Champion||phase==Reward);}
-    int style()const{return card.ranked()?card.stage-1:(level-1)%FinalRound;}
+    int style()const{return longStory()?storyStyle(level):card.ranked()?card.stage-1:(level-1)%FinalRound;}
     void restart(){
         level=1;endless=series==Series::Infinite;elapsed=0;hits=parries=0;
         purse={};
@@ -427,7 +427,7 @@ struct Game {
     Game(){round();}
     void round(){
         ++boutId;hurtHero=hurtRival=roundParries=0;lastContact={};
-        card=fixture(series,level);
+        card=longStory()?storyFixture(level):fixture(series,level);
         entry.reset(series==Series::Classic&&requestEntry&&playerView&&field&&level==1&&!endless);
         a=Fighter{}; b=Fighter{};
         yaw=elevation=0;focused=false;
