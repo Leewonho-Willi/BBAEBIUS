@@ -5,7 +5,7 @@ namespace Sand::Shop {
 // Free first-person navigation and the one transaction the merchant is
 // willing to make after a bout. The combat simulation never sees shop input.
 struct Visit {
-    enum Stage {Explore,Approach,Inspect,Exchange,Handover,Withdraw,Depart};
+    enum Stage {Explore,Approach,Inspect,Exchange,Handover,Withdraw,Depart,Recline,Night,Dawn,Wake,SitUp};
     enum Cue {Quiet,Foot,Slide,Refuse,Coins,Take,Latch};
     Stage stage=Explore;
     Cue cue=Quiet;
@@ -47,15 +47,72 @@ struct Visit {
     bool atDoor()const{
         return fabsf(position.x+2.60f)<.83f&&position.y>=1.53f;
     }
-    float fade()const{return stage==Depart?ease(elapsed/.38f):1-ease(age/.40f);}
+    bool lodging=false,rested=false,departed=false;
+    void enterRoom(const Game& g){lodging=g.series==Series::Story;}
+    bool needsBed()const{return lodging&&sold&&!rested;}
+    bool atBed()const{
+        return position.x<=-2.63f&&position.x>=-3.16f&&position.y>=.34f&&position.y<=1.5f;
+    }
+    bool resting()const{return stage>=Recline&&stage<=SitUp;}
+    static constexpr float LieTime=1.35f,DarkTime=1.72f,DawnTime=1.20f,WakeTime=1.55f;
+    float prone()const{
+        if(stage==Recline||stage==SitUp)return ease(elapsed/LieTime);
+        if(stage==Wake)return 1-ease((elapsed-.45f)/(WakeTime-.45f));
+        return resting()?1.f:0.f;
+    }
+    float night()const{
+        if(stage==Recline||stage==SitUp)return ease((elapsed-.44f)/.91f);
+        if(stage==Night)return 1;
+        return stage==Dawn?1-ease(elapsed/DawnTime):0;
+    }
+    float fade()const{
+        if(stage==Depart)return ease(elapsed/.38f);
+        if(stage==Recline||stage==SitUp)return .73f*ease((elapsed-.86f)/.49f);
+        if(stage==Night)return .73f+.27f*ease(elapsed/.55f);
+        if(stage==Dawn)return 1-.22f*ease(elapsed/DawnTime);
+        if(stage==Wake)return .78f*(1-ease(elapsed/.48f));
+        return 1-ease(age/.40f);
+    }
+    struct RestSave {
+        unsigned version,bout;
+        int state;
+        float time;
+        V feet;
+        float yaw,pitch;
+        bool rested;
+    };
+    RestSave saveRest()const{return {1,bout,int(stage),elapsed,position,yaw,pitch,rested};}
+    // Restore after the wallet. Only a settled story visit can own a night.
+    bool restoreRest(const Game& g,const RestSave& s,int keys){
+        if(g.phase!=Reward||g.series!=Series::Story||!s.bout||s.version!=1||
+            s.bout!=g.boutId||g.purse.paidBout!=s.bout||g.purse.boughtBout!=s.bout||
+            !(s.time>=0&&s.time<=86400)||!(fabsf(s.yaw)<=Tau)||
+            !(s.pitch>=-1.20f&&s.pitch<=.9f)||s.feet.z!=0||
+            !(s.feet.x>=-3.92f&&s.feet.x<=-1.355f&&s.feet.y>=-1.52f&&s.feet.y<=2.105f)||
+            (s.feet.x< -3.16f&&s.feet.y>.12f)||(s.feet.x> -1.73f&&s.feet.y>1.67f))return false;
+        Visit v;v.begin(g,keys);v.enterRoom(g);v.openCatalog(g);
+        v.position=s.feet;v.yaw=s.yaw;v.pitch=s.pitch;v.rested=s.rested;v.age=4;v.seen=true;
+        if(s.state!=Explore){
+            if(s.rested||!v.atBed()||s.state<Recline||s.state>SitUp)return false;
+            constexpr float duration[]={LieTime,DarkTime,DawnTime,WakeTime,LieTime};
+            if(s.time>duration[s.state-Recline])return false;
+            v.stage=Stage(s.state);v.elapsed=s.time;
+        }
+        *this=v;return true;
+    }
     bool hasProduct()const{return !sold||(stage==Handover&&lift<1);}
     float focus()const{return blend;}
     // One continuous dolly, preserving yaw wrap and the player's previous
     // eye on cancellation. The delivered item crosses the counter first.
     V eye()const{
+        if(resting())return mix(position+Up*1.605f,V{-3.83f,2.01f,.735f},prone());
         return mix(position+Up*(1.605f+bob*.019f),V{-1.525f-.26f*push,0,1.655f+.12f*push},blend);
     }
     V direction()const{
+        if(resting()){
+            const float t=prone(),a=yaw+t*remainderf(-1.28f-yaw,Tau),b=pitch+(.81f-pitch)*t;
+            return dir(a)*cosf(b)+Up*sinf(b);
+        }
         V look=dir(yaw)*cosf(pitch)+Up*sinf(pitch);
         return mix(look,(V{-.25f-.43f*push,0,1.11f+(display==2?.064f:0)*reach}-eye()).unit(),blend).unit();
     }
@@ -72,6 +129,9 @@ struct Visit {
         if(position.x>-1.73f&&position.y>1.67f){
             if(old.x<=-1.73f)position.x=-1.73f;else position.y=1.67f;
         }
+        if(position.x< -3.16f&&position.y>.12f){
+            if(old.x>=-3.16f)position.x=-3.16f;else position.y=.12f;
+        }
         float meters=(position-old).len(),before=pace;
         pace+=meters/.715f;
         if(int(pace)!=int(before))cue=Foot;
@@ -84,6 +144,7 @@ struct Visit {
         cue=Quiet;
         if(g.phase!=Reward||g.wait<=.85f||g.purse.paidBout!=g.boutId)return false;
         if(bout!=g.boutId)begin(g,keys);
+        if(departed||!(dt>0)||!std::isfinite(dt))return false;
         int tap=keys&~held;held=keys;
         const bool use=tap&(Shove|ContinueRun|Sand::Light);
         dt=cap(dt,0,.10f);age+=dt;elapsed+=dt;
@@ -91,8 +152,24 @@ struct Visit {
         if(stage==Explore){
             walk(dt,keys,dx,dy);
             // The merchant rests behind the opening until spoken to.
-            if(use&&atDoor()){next(Depart);cue=Latch;}
+            if(needsBed()&&atBed()&&(tap&Shove)){bob=0;next(Recline);}
+            else if(use&&atDoor()){
+                if(needsBed()){cue=Refuse;denial=1.6f;}
+                else{next(Depart);cue=Latch;}
+            }
             else if(use&&atCounter()&&!sold){next(Approach);seen=true;cue=Slide;}
+        }else if(resting()){
+            if(stage==Recline&&(tap&(Heavy|Back))){
+                stage=SitUp;elapsed=fmaxf(0,elapsed-dt);
+            }else if(stage==SitUp){
+                elapsed-=2*dt;
+                if(elapsed<=0)next(Explore);
+            }else if((tap&ContinueRun)&&stage!=Wake){
+                next(Wake);
+            }else if(stage==Recline&&elapsed>=LieTime)next(Night);
+            else if(stage==Night&&elapsed>=DarkTime)next(Dawn);
+            else if(stage==Dawn&&elapsed>=DawnTime)next(Wake);
+            else if(stage==Wake&&elapsed>=WakeTime){rested=true;next(Explore);}
         }else if(stage==Approach){
             blend=ease(elapsed/.58f);
             reach=ease((elapsed-.1f)/.66f);
@@ -138,7 +215,8 @@ struct Visit {
             blend=1-ease((elapsed-.12f)/.58f);
             if(elapsed>=.70f){push=0;next(Explore);}
         }
-        return stage==Depart&&elapsed>=.40f;
+        departed=stage==Depart&&elapsed>=.40f;
+        return departed;
     }
 };
 } // namespace Sand::Shop
