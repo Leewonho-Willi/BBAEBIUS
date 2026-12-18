@@ -2,10 +2,11 @@
 #include "ArmorerHands.h"
 #include "Arms.h"
 #include "ShellCorslet.h"
+#include "GladiatorGear.h"
 
 namespace Sand::Shop {
 // The width of the tray, the merchant's grip, and the size of the actual
-// weapons must agree. The fighter's meshes are used here at life size.
+// weapons must agree. Oversize equipment uses a scaled display sample.
 inline constexpr float HalfWidth=.728f;
 inline constexpr float Pad=1.055f;
 inline void bench(Mesh& m){
@@ -38,12 +39,17 @@ inline void bench(Mesh& m){
 }
 inline void product(Mesh& m,int index){
     m.size=0;
-    if(index<0||index>2)return;
-    const bool coat=index==2;
-    if(coat)shellCorslet(m,-1);else blade(m,index==1);
+    if(!Armorer::item(index))return;
+    const bool coat=index==Armorer::Cuirass, shield=index==Armorer::Shield;
+    const float scale=shield?.48f:index==Armorer::Spear?.42f:1.f;
+    if(shield)secondaryGear(m,School::Murmillo,-1);
+    else if(index==Armorer::Spear)primaryGear(m,School::Hoplomachus,false);
+    else if(coat)shellCorslet(m,-1);
+    else blade(m,index==Armorer::Mace);
     // Turn the broad side up. Tilt the weapon a little toward the visitor.
     // For the cuirass, face the visitor and keep its neck upright.
-    auto rotate=[coat](V v){
+    auto rotate=[coat,shield](V v){
+        if(shield)return V{-v.y,v.x,v.z};
         if(coat)return V{-v.x,-v.y,v.z};
         const float a=.27f;
         return V{v.y*cosf(a)-v.x*sinf(a),v.z,v.x*cosf(a)+v.y*sinf(a)};
@@ -51,13 +57,13 @@ inline void product(Mesh& m,int index){
     V low={10,10,10},high={-10,-10,-10};
     for(int j=0;j<m.size;++j){
         auto& v=m.data[j];
-        v.n=rotate(v.n);v.p=rotate(v.p);
+        v.n=rotate(v.n);v.p=rotate(v.p)*scale;
         low={fminf(low.x,v.p.x),fminf(low.y,v.p.y),fminf(low.z,v.p.z)};
         high={fmaxf(high.x,v.p.x),fmaxf(high.y,v.p.y),fmaxf(high.z,v.p.z)};
     }
     const V anchor={-(low.x+high.x)*.5f,-(low.y+high.y)*.5f,Pad-low.z};
     for(int j=0;j<m.size;++j)m.data[j].p=m.data[j].p+anchor;
-    if(coat)return;
+    if(coat||scale<1)return;
     // Padded transverse rests touch the shaft on the handle side, and
     // support the tip side of the lighter sword.
     for(int j=0;j<(index==0?2:1);++j){
@@ -66,5 +72,17 @@ inline void product(Mesh& m,int index){
         if(z>Pad+.001f)
             m.box({0,y,(z+Pad)*.5f},{.065f,0,0},{0,.017f,0},Up*((z-Pad)*.5f),Leather);
     }
+}
+// Apply once at round setup, before spawning the two weapon meshes.
+// A tower shield uses the Murmillo guard with a sword. A mace or spear
+// keeps its own grip and the purchased reinforcement on its buckler.
+inline void fitPlayer(Game& g){
+    const Armorer& p=g.purse;
+    const int guard=p.tier(Armorer::Shield);
+    const bool spear=p.weapon==Armorer::Spear&&p.tier(Armorer::Spear);
+    g.a.weapon=p.mace?1:0;
+    g.a.school=spear?School::Hoplomachus:
+        guard&&!p.mace?School::Murmillo:School::Open;
+    g.a.armor=cap(.10f*g.upgrades[1],0,.58f)+cap(.04f*guard,0,.16f);
 }
 } // namespace Sand::Shop
