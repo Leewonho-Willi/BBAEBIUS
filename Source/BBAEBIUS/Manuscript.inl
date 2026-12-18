@@ -81,7 +81,7 @@ static void DrawMenu(AArenaHUD& HUD,UCanvas* Canvas,UTexture2D* Pigments,UFont* 
         Paint(Small?Art::Brief:Art::Charter,720-DX*.5f,405-DY*.5f,DX,DY);
     };
     const TCHAR* WeatherText=G.climate.forced<0?TEXT("자동"):G.climate.sky==2?TEXT("눈"):G.climate.sky==1?TEXT("소나기"):TEXT("맑음");
-    if(R.Title&&!R.Help&&!R.Confirm){
+    if(R.Title&&!R.Help&&!R.Confirm&&!R.Paused){
         // A gradual shadow keeps the running portrait in frame on every aspect ratio.
         Wash(false,178+Y0/S,.72f);
         const float FadeEnd=FMath::Min(W,X0+964*S);
@@ -130,6 +130,7 @@ static void DrawMenu(AArenaHUD& HUD,UCanvas* Canvas,UTexture2D* Pigments,UFont* 
             }
             Lit(Modes[I],A.x,A.y-1,Hot?23:20,Hot?Gold:Smoke,192);
         }
+        Lit(TEXT("환경 설정"),R.TitleSettings.x,R.TitleSettings.y,16,R.OverSettings?Gold:Smoke);
         if(G.veteran)Lit(TEXT("상급"),Mid,378,14,GoldLeaf);
         Lit(TEXT("종료"),Folio::Exit.x,Folio::Exit.y,16,R.Hover==Link::Exit?Gold:Smoke);
 #if ARENA_DLSS
@@ -202,7 +203,17 @@ static void DrawMenu(AArenaHUD& HUD,UCanvas* Canvas,UTexture2D* Pigments,UFont* 
             Choice(Task::Leave,TEXT("첫 화면으로"),115,586,350,18);
             Lit(TEXT("Esc    계속하기"),116,722,13,Dim,290,-1);
         }else if(Page==View::Options){
-            Head(TEXT("일 시 정 지"),TEXT("환경 설정"),110,88,548);
+            Head(R.Title?TEXT("콜 로 세 움"):TEXT("일 시 정 지"),TEXT("환경 설정"),110,68,548);
+            const TCHAR* Names[]={TEXT("그래픽"),TEXT("조작"),TEXT("소리")};
+            for(int I=0;I<3;++I){
+                Panel.Tabs[I]={177.f+I*181.f,214.f,129.f,45.f};
+                const auto& A=Panel.Tabs[I];
+                const bool Selected=Panel.Tab==I;
+                Lit(Names[I],A.x,A.y-1,17,Selected?Gold:Dim);
+                if(Selected)Rect(A.x-45,A.y+22,90,2,Brass);
+            }
+            Lit(TEXT("Tab"),651,212,13,Dim,58,1);
+            Rule(110,236,548,.22f);
             auto Option=[&](Task Id,const TCHAR* Label,const FString& Value,float Y){
                 const bool Hot=Panel.Add(Id,{384.f,Y,548.f,49.f},432.f);
                 if(Hot){
@@ -215,22 +226,73 @@ static void DrawMenu(AArenaHUD& HUD,UCanvas* Canvas,UTexture2D* Pigments,UFont* 
                 Lit(Value,520,Y,16,Col,199);
                 Arrow(637,Y,1,Hot?Gold:Brass);
             };
-            const int Cap=FArenaGraphics::Caps[R.Graphics.CapIndex];
-            const TCHAR* Methods[]={TEXT("TSR"),TEXT("DLAA"),TEXT("DLSS 품질"),TEXT("DLSS 균형"),TEXT("TSR 원본")};
-            const TCHAR* Method=Methods[R.Graphics.Requested];
-            Option(Task::Quality,TEXT("그래픽 품질"),FArenaGraphics::Name(R.Graphics.Preset),241);
-            Option(Task::Scale,TEXT("업스케일링"),Method,295);
-            Option(Task::Cap,TEXT("프레임 제한"),Cap?FString::Printf(TEXT("%d FPS"),Cap):FString(TEXT("제한 없음")),349);
-            Option(Task::Metrics,TEXT("성능 정보"),R.ShowDebug?TEXT("표시"):TEXT("숨김"),403);
-            Rule(110,440,548,.28f);
-            Option(Task::Audio,TEXT("게임 소리"),R.Muted?TEXT("끔"):TEXT("켬"),477);
-            Option(Task::Aim,TEXT("마우스 감도"),FString::Printf(TEXT("%d   /   6"),R.Sens),531);
-            Option(Task::Sky,TEXT("날씨"),WeatherText,585);
-            Rule(110,623,548);
-            Lit(FString::Printf(TEXT("%d × %d     ·     %s   %.1f%%"),R.Graphics.Size.X,R.Graphics.Size.Y,*R.Video.Label,R.Video.Percent),
-                113,655,14,Brass,545,-1);
-            Choice(Task::Return,TEXT("돌아가기"),110,721,232,16);
-            Lit(TEXT("Esc    뒤로"),658,721,13,Dim,214,1);
+            auto Slider=[&](Task Id,const TCHAR* Label,float Y){
+                using T=Sand::CameraTuning;
+                const auto Field=Panel.Channel(Id);
+                const bool Hot=Panel.Add(Id,{384.f,Y,548.f,49.f});
+                const bool Typing=Hot&&Panel.Edit.active;
+                if(Hot){
+                    Rect(110,Y-23,548,46,RGB(0x633220,.42f));
+                    Rect(110,Y-23,2,46,Brass);
+                }
+                const float Left=Panel.TrackStart,Right=Panel.TrackEnd;
+                const float Pos=Left+(Right-Left)*R.Tune.fraction(Field);
+                Lit(Label,132,Y,16,Hot?Gold:Dim,173,-1);
+                Rect(Left,Y-1,Right-Left,2,RGB(0x665645));
+                Rect(Left,Y-1,Pos-Left,2,Hot?Gold:Brass);
+                Rect(Pos-2,Y-8,4,16,Hot?Milk:Brass);
+                if(Hot||Typing)Rect(Panel.NumberStart,Y-16,82,32,RGB(Typing?0x563421:0x180f0b,.89f));
+                const int Value=R.Tune.read(Field);
+                const FString ValueText=Typing?FString(ANSI_TO_TCHAR(Panel.Edit.text)):
+                    T::decimal(Field)?FString::Printf(TEXT("%d.%02d"),Value/100,Value%100):
+                    FString::Printf(TEXT("%d%%"),Value);
+                if(Typing&&Panel.Edit.selected)Rect(579,Y-14,64,28,RGB(0xb28742,.55f));
+                Lit(ValueText+(Typing&&!Panel.Edit.selected?TEXT("|"):TEXT("")),611,Y,16,Hot?Milk:Dim,77);
+                if(Typing)Rect(570,Y+15,82,1,Panel.Edit.invalid?RGB(0xf48465):Gold);
+            };
+            auto Toggle=[&](Task Id,const TCHAR* Label,bool On,float Y){
+                Option(Id,Label,On?TEXT("켬"):TEXT("끔"),Y);
+            };
+            FString Hint;
+            if(Panel.Tab==0){
+                const int Cap=FArenaGraphics::Caps[R.Graphics.CapIndex];
+                const TCHAR* Methods[]={TEXT("TSR"),TEXT("DLAA"),TEXT("DLSS 품질"),TEXT("DLSS 균형"),TEXT("TSR 원본")};
+                const TCHAR* Method=Methods[R.Graphics.Requested];
+                Option(Task::Quality,TEXT("그래픽 품질"),FArenaGraphics::Name(R.Graphics.Preset),282);
+                Option(Task::Scale,TEXT("업스케일링"),Method,336);
+                Option(Task::Cap,TEXT("프레임 제한"),Cap?FString::Printf(TEXT("%d FPS"),Cap):FString(TEXT("제한 없음")),390);
+                Toggle(Task::Sync,TEXT("수직 동기화"),R.Graphics.VSync,444);
+                Toggle(Task::Metrics,TEXT("성능 정보"),R.ShowDebug,498);
+                Option(Task::Sky,TEXT("날씨"),WeatherText,552);
+                Hint=FString::Printf(TEXT("%d × %d     ·     %s   %.1f%%"),R.Graphics.Size.X,R.Graphics.Size.Y,*R.Video.Label,R.Video.Percent);
+            }else if(Panel.Tab==1){
+                Slider(Task::AimX,TEXT("수평 감도"),282);
+                Slider(Task::AimY,TEXT("수직 감도"),336);
+                Toggle(Task::Link,TEXT("감도 연동"),R.Tune.linked,390);
+                Slider(Task::Tracking,TEXT("주시 중 배율"),444);
+                Toggle(Task::FlipX,TEXT("좌우 반전"),R.Tune.flipX,498);
+                Toggle(Task::FlipY,TEXT("상하 반전"),R.Tune.flipY,552);
+                if(Panel.Focus==Task::Tracking)Hint=TEXT("휠 버튼을 누르는 동안 시점 회전 속도를 조절합니다.");
+                else if(Panel.Focus==Task::Link)Hint=TEXT("연동을 켜면 수평 감도를 두 축에 적용합니다.");
+                else Hint=TEXT("막대를 끌거나 숫자를 선택해 직접 입력하세요.");
+            }else{
+                Slider(Task::Master,TEXT("전체 음량"),282);
+                Slider(Task::Score,TEXT("음악"),336);
+                Slider(Task::Effects,TEXT("효과음"),390);
+                Slider(Task::Movie,TEXT("서막 영상"),444);
+                Toggle(Task::Audio,TEXT("음소거"),R.Muted,498);
+                Hint=R.Muted?TEXT("음소거를 해제하면 설정한 음량으로 재생됩니다."):
+                    TEXT("나팔과 관중 소리는 효과음에 포함됩니다.");
+            }
+            if(Panel.Edit.active){
+                if(Panel.Edit.invalid)Hint=Sand::CameraTuning::decimal(Panel.Edit.key)?TEXT("0.01부터 10.00까지 입력하세요."):
+                    Panel.Edit.key==Sand::CameraTuning::Value::Tracking?TEXT("1부터 100까지 입력하세요."):TEXT("0부터 100까지 입력하세요.");
+                else Hint=TEXT("Enter   적용             Esc   취소");
+            }
+            Rule(110,608,548);
+            Lit(Hint,113,639,14,Panel.Edit.invalid?RGB(0xff9e81):Brass,545,-1);
+            Choice(Task::Return,TEXT("Esc    돌아가기"),110,712,254,16);
+            if(Panel.Tab&&!Panel.Edit.active)Choice(Task::Defaults,TEXT("R    기본값 복원"),420,712,238,16);
         }else if(Page==View::Leaving){
             Head(R.Title?TEXT("B B A E B I U S"):TEXT("일 시 정 지"),R.Title?TEXT("게임을 종료할까요?"):TEXT("첫 화면으로 돌아갈까요?"),116,203,538);
             if(!R.Title)Lit(TEXT("이번 도전의 금화와 장비를 잃습니다."),116,362,17,Dim,535,-1);
