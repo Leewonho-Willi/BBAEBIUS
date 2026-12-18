@@ -4,6 +4,8 @@
 #include "ArenaRun.h"
 #include "Armorer.h"
 #include "ReadOpponent.h"
+#include "Hemorrhage.h"
+#include "HeadImpactClock.h"
 
 namespace Sand {
 constexpr float Tau = 6.283185307f;
@@ -55,6 +57,9 @@ struct Fighter {
     int lastSide=-1;
     bool canBlock()const{return usesShield(school)&&!severed&&shieldDelay<=0&&hp>0;}
     Trauma trauma;
+    Hemorrhage wounds{};
+    HeadImpactClock headClock{};
+    unsigned bluntContact=0;
     bool prone()const{return ankle||bothLegsLost||(legLost&&!hop);}
     bool crawling()const{return prone()&&grounded&&skill>=.6f&&hp>0&&breath>0&&!trauma.falling();}
     void finish(Condition result){
@@ -101,8 +106,10 @@ struct Fighter {
         float* timers[]={&stun,&broken,&slow,&winded,&locked,&root,&knock,&flash,&dodge,&cool,&recoil,&parry};
         for(float* t:timers)*t=cap(*t-dt,0,99);
         if(bleed>0){
-            hp=fmaxf(0,hp-dt*bleed);
-            warmth=fmaxf(0,warmth-dt*bleed*.92f);
+            const auto loss=advanceHemorrhage(wounds,bleed,dt,severed||ankle||legLost||bothLegsLost);
+            wounds=loss.next;
+            hp=fmaxf(0,hp-loss.hpLoss);
+            warmth=fmaxf(0,warmth-loss.warmthLoss);
         }
         trauma.step(dt,prone());
         if(bleed>0&&!hp)finish(Condition::Delayed);
@@ -122,6 +129,9 @@ struct Fighter {
             const float rate=!mounted&&speed>4.2f?-6.f:block?7.f:18.f;
             breath=cap(breath+dt*rate,0,100);
         }
+        const bool awake=hp>0&&!headLost&&trauma.ending==Condition::Active;
+        if(headClock.advance(headClock.bout,dt,false,awake))finish(Condition::Incapacitated);
+        else if(awake)trauma.dizzy=fmaxf(trauma.dizzy,headClock.stagger);
         if(!block && !broken && !winded)guard=cap(guard+dt*12,0,100);
     }
     bool freeToAct()const{return (!prone()||crawling()) && hp>0 && !stun && !broken && !swing && !dodge && !knock;}
@@ -215,7 +225,17 @@ struct Fighter {
         if(side!=1 && zone==Arm && action==Slash && depth>.70f && injury[Arm]>=1.55f && !severed){
             severed=true;bleed=8;block=false;armPain=shieldDelay=0;trauma.record(InjuryKind::Amputation,Arm);
         }else if(action==Slash && depth>.56f)bleed=fminf(11,bleed+.65f);
-        if(action==Slash&&depth>.56f)bleedingZone=zone;
+        if(action==Slash&&depth>.56f){
+            bleedingZone=zone;
+            wounds=afterSlash(wounds,depth,bleed);
+        }
+        // Both the fall sweep and ordinary strikes come through here, after guard.
+        if(hp>0&&zone==Head&&(action==Smash||action==Swing||action==Bash)){
+            const float forceIn=cap((.34f+charge*.66f)*strength)*(action==Bash?.65f:1.f);
+            const float shell=(school==School::Secutor||school==School::Murmillo)?1.f:0.f;
+            const double delay=4.+(HeadImpactClock::MaxDelay-4.)*double(1.f-forceIn);
+            headClock.hit(headClock.bout,++bluntContact,forceIn,shell,delay);
+        }
         if(zone==Chest && action==Thrust && depth>.67f)lung=fmaxf(lung,6+depth*3);
         if(zone==Leg)slow=fmaxf(slow,1+depth*3);
         if(zone==Head && depth>.73f)stun=fmaxf(stun,.48f);
@@ -311,6 +331,7 @@ struct Climate {
         }
     }
 };
+inline bool bodyAllows(const Fighter&,int);
 struct Game {
 #include "ArenaTactics.inl"
     Climate climate;
@@ -444,6 +465,10 @@ struct Game {
         for(auto& p:dust)p={};
         for(auto& item:debris)item={};
         prepareCard();
+        a.headClock.reset(boutId);b.headClock.reset(boutId);
+        if(card.teams())for(auto& lane:lanes){
+            lane.ally.headClock.reset(boutId);lane.rival.headClock.reset(boutId);
+        }
     }
     void burst(V pos,int type,int n){
         for(int i=0;i<n;i++){
@@ -486,6 +511,7 @@ struct Game {
         float old=f.swing;
         f.swing=fmaxf(0,f.swing-dt);
         if(old>.38f && f.swing<=.38f){
+            if(!bodyAllows(f,f.move)){f.interrupt();return;}
             sounds|=Whoosh;
             swishes|=voiceBit(f);
             if(&f==&b&&f.throwing!=Throw::None){castMissile(f,t);return;}
@@ -846,3 +872,4 @@ struct Game {
     }
 };
 }
+#include "BodyReaction.h"
