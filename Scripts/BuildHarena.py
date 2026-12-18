@@ -297,6 +297,58 @@ def locks():
     save(mat)
 
 
-sand()
-locks()
-heavens()
+# Match Sand::standards at time zero. Reconstruct local cloth coordinates
+# from the stitched rest mesh so the edging and the field move together.
+STANDARD_WIND = """
+if (Metal > 0.35) return float3(0,0,0); // the crossbar and end caps
+const float arc = 6.28318530718 / 44.0;
+float id = floor(atan2(Site.y, Site.x) / arc);
+if (id < 0) id += 44;
+float angle = (id + 0.48) * arc;
+float2 radial = float2(cos(angle), sin(angle));
+float2 side = float2(-radial.y, radial.x);
+float span = dot(Site.xy, side);
+float down = 1272.0 - Site.z;
+float height = 366.0 + 28.0 * cos(id * 7.1);
+float v = saturate(down / height);
+float x = 0;
+// The lower edge is scalloped and has lateral bias in the resting pose.
+[unroll] for (int stepIndex=0; stepIndex<3; ++stepIndex) {
+    x = (span - 13.5 * v*v * sin(id)) / 119.0;
+    float hem = 45.0*x*x - 8.0*cos(x*9.42);
+    float dx = -27.0 * v * sin(id) / 119.0;
+    float dh = dx*(90.0*x + 75.36*sin(x*9.42));
+    float slope = height - (4.0*hem+v*dh)*v*v*v;
+    v = saturate(v-(height*v-hem*v*v*v*v-down)/max(slope, 32.0));
+}
+x = (span - 13.5 * v*v * sin(id)) / 119.0;
+float phase = 5.0*x + id + 4.0*v;
+float ripple = 19.0*x + 2.0*v;
+float wave = 18.5*v*(sin(phase + Seconds*1.3)-sin(phase))
+           + 4.7*(sin(ripple + Seconds*0.86)-sin(ripple));
+float drag = 13.5*v*v*(sin(Seconds+id)-sin(id));
+return float3((side*drag - radial*wave) * smoothstep(0.0,0.09,v), 0.0);
+"""
+
+
+def standards():
+    mat = material('M_StandardWind', True)
+    paint = node(mat, unreal.MaterialExpressionVertexColor, -1480, -180)
+    pins = {
+        'Site': (node(mat, unreal.MaterialExpressionWorldPosition, -1410, 560), ''),
+        'Seconds': (node(mat, unreal.MaterialExpressionTime, -1410, 800), ''),
+        'Metal': (paint, 'A'),
+    }
+    assert lib.connect_material_property(paint, '', mp.MP_BASE_COLOR)
+    assert lib.connect_material_property(paint, 'A', mp.MP_METALLIC)
+    custom(mat, {'Metal': (paint, 'A')}, 'return 0.84-0.65*Metal;',
+           mp.MP_ROUGHNESS, out.CMOT_FLOAT1, 160)
+    custom(mat, pins, STANDARD_WIND, mp.MP_WORLD_POSITION_OFFSET, out.CMOT_FLOAT3, 560)
+    save(mat)
+
+
+if '-arenaweaveonly' not in unreal.SystemLibrary.get_command_line().lower():
+    sand()
+    locks()
+    heavens()
+standards()
