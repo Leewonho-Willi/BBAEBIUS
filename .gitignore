@@ -41,3 +41,8 @@ Thumbs.db
 Config/DefaultCrypto.ini
 Config/DefaultEncryption.ini
 /Content/BBAEBIUS/Generated/
+
+/Content/Headland/
+/ArtSource/
+/Plugins/RTX/
+/Content/Field/

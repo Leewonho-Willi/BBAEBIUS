@@ -2,9 +2,11 @@
 
 > **공개 저장소입니다.** Git LFS 파일과 커밋 기록도 공개됩니다. 직접 제작했거나 원본 공개 재배포가 허용된 자료만 올리세요. Fab 구매품, 엔진 파일, 타인의 음원, 서명 키와 토큰을 커밋하지 마세요. 커밋 이메일은 GitHub 계정의 Settings → Emails에서 제공하는 비공개 주소를 쓸 수 있습니다.
 
+공동 작업은 [GPT 작업 배정 안내](TEAM.md)를 먼저 읽습니다. 이 문서의 일반 브랜치 절차는 수동 작업 시 참고합니다.
+
 ## 처음 한 번
 
-1. 저장소 소유자가 [협업자 설정](https://github.com/SKYRPG8957/BBAEBIUS/settings/access)에서 Add people로 친구 4명을 추가합니다. 각자 초대를 수락해야 푸시할 수 있습니다.
+1. 저장소 소유자가 [협업자 설정](https://github.com/SKYRPG8957/BBAEBIUS/settings/access)에서 Add people로 나머지 세 명을 추가합니다. 각자 초대를 수락해야 푸시할 수 있습니다.
 2. 각 PC에 [Git for Windows](https://git-scm.com/download/win)를 Git LFS 옵션과 함께 설치합니다. Git Bash에서 다음 명령을 실행합니다. 이미 복제했다면 저장소 안에서 마지막 줄만 실행하세요.
 
    ```bash
