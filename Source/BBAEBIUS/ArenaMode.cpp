@@ -91,6 +91,7 @@ int ReadButtons(APlayerController* PC)
 #include "RollingStones.inl"
 #include "ArenaTracks.inl"
 #include "MountedContact.h"
+#include "CameraTuning.h"
 // Session controls use the same resolver as F5. A requested mode is never
 // reported as active until the runtime has accepted it at this viewport size.
 struct FArenaGraphics {
@@ -98,6 +99,7 @@ struct FArenaGraphics {
     static constexpr int Native=4;
     int Preset=Balanced, CapIndex=2, Requested=2;
     bool Persistent=false, Testing=false, NoNGX=false;
+    bool SaveInput=false,VSync=false;
     FIntPoint Size=FIntPoint::ZeroValue;
     float LiveFPS=0;
     double Since=0;
@@ -115,24 +117,43 @@ struct FArenaGraphics {
     static void Integer(const TCHAR* Name,int Value){
         if(auto* V=IConsoleManager::Get().FindConsoleVariable(Name))V->Set(Value,ECVF_SetByCode);
     }
-    static int Read(const TCHAR* Key,int Default,int Lo,int Hi){
+    FString PlayIni=GGameUserSettingsIni;
+    int Read(const TCHAR* Key,int Default,int Lo,int Hi)const{
         int Value=Default;
-        if(GConfig)GConfig->GetInt(Section,Key,Value,GGameUserSettingsIni);
+        if(GConfig)GConfig->GetInt(Section,Key,Value,PlayIni);
         return FMath::Clamp(Value,Lo,Hi);
     }
-    void Start(bool Test,int& Sens,bool& Mute){
+    void Restore(Sand::CameraTuning& Tune,bool& Mute){
+        const FString GPU=FPlatformMisc::GetPrimaryGPUBrand();
+        const int Suggested=GPU.Contains(TEXT("RTX 4060"))||GPU.Contains(TEXT("RTX 4050"))?Fast:Balanced;
+        Preset=Read(TEXT("Preset"),Suggested,Fast,Cinema);
+        Requested=Read(TEXT("Reconstruction"),Preferred(Preset),0,Native);
+        CapIndex=Read(TEXT("Limit"),2,0,4);
+        using T=Sand::CameraTuning;
+        using K=T::Value;
+        const int Old=T::legacy(Read(TEXT("Sensitivity"),3,-1,7));
+        auto NumberOr=[&](K Field,const TCHAR* Key,int Default){
+            return T::fromDisk(Field,Read(Key,Default,-1,1001),Default);
+        };
+        Tune.x=NumberOr(K::X,TEXT("LookX100"),Old);
+        Tune.y=NumberOr(K::Y,TEXT("LookY100"),Tune.x);
+        Tune.link(Read(TEXT("LookLinked"),1,0,1)!=0);
+        Tune.flipX=Read(TEXT("InvertLookX"),0,0,1)!=0;
+        Tune.flipY=Read(TEXT("InvertLookY"),0,0,1)!=0;
+        Tune.tracking=NumberOr(K::Tracking,TEXT("TrackingPercent"),100);
+        Tune.master=NumberOr(K::Master,TEXT("Volume"),100);
+        Tune.score=NumberOr(K::Score,TEXT("Music"),100);
+        Tune.foley=NumberOr(K::Foley,TEXT("Effects"),100);
+        Tune.dialogue=NumberOr(K::Dialogue,TEXT("Movie"),100);
+        VSync=Read(TEXT("VSync"),0,0,1)!=0;
+        Mute=Read(TEXT("Mute"),0,0,1)!=0;
+    }
+    void Start(bool Test,Sand::CameraTuning& Tune,bool& Mute){
         const TCHAR* Cmd=FCommandLine::Get();
         Testing=Test;
         Persistent=!Test&&!FParse::Param(Cmd,TEXT("ArenaPortableCheck"))&&!GIsEditor;
-        if(Persistent){
-            const FString GPU=FPlatformMisc::GetPrimaryGPUBrand();
-            const int Suggested=GPU.Contains(TEXT("RTX 4060"))||GPU.Contains(TEXT("RTX 4050"))?Fast:Balanced;
-            Preset=Read(TEXT("Preset"),Suggested,Fast,Cinema);
-            Requested=Read(TEXT("Reconstruction"),Preferred(Preset),0,Native);
-            CapIndex=Read(TEXT("Limit"),2,0,4);
-            Sens=Read(TEXT("Sensitivity"),3,1,6);
-            Mute=Read(TEXT("Mute"),0,0,1)!=0;
-        }
+        SaveInput=Persistent;
+        if(Persistent)Restore(Tune,Mute);
         NoNGX=FParse::Param(Cmd,TEXT("ArenaNoDLSS"));
         if(FParse::Param(Cmd,TEXT("ArenaLaptop"))){Preset=Fast;Requested=3;Persistent=false;}
         if(FParse::Param(Cmd,TEXT("ArenaMax"))){Preset=Cinema;Requested=1;Persistent=false;}
@@ -145,17 +166,31 @@ struct FArenaGraphics {
         if(FParse::Param(Cmd,TEXT("ArenaDLSSBalanced"))){Requested=3;Persistent=false;}
         ApplyQuality();
     }
-    void Save(int Sens,bool Mute)const{
-        if(!Persistent||!GConfig)return;
-        GConfig->SetInt(Section,TEXT("Preset"),Preset,GGameUserSettingsIni);
-        GConfig->SetInt(Section,TEXT("Reconstruction"),Requested,GGameUserSettingsIni);
-        GConfig->SetInt(Section,TEXT("Limit"),CapIndex,GGameUserSettingsIni);
-        GConfig->SetInt(Section,TEXT("Sensitivity"),Sens,GGameUserSettingsIni);
-        GConfig->SetInt(Section,TEXT("Mute"),int(Mute),GGameUserSettingsIni);
-        GConfig->Flush(false,GGameUserSettingsIni);
+    void Save(const Sand::CameraTuning& Tune,bool Mute)const{
+        if(!SaveInput||!GConfig)return;
+        auto Set=[&](const TCHAR* Key,int Value){GConfig->SetInt(Section,Key,Value,PlayIni);};
+        if(Persistent){
+            Set(TEXT("Preset"),Preset);
+            Set(TEXT("Reconstruction"),Requested);
+            Set(TEXT("Limit"),CapIndex);
+            Set(TEXT("VSync"),int(VSync));
+        }
+        Set(TEXT("LookX100"),Tune.x);
+        Set(TEXT("LookY100"),Tune.y);
+        Set(TEXT("LookLinked"),int(Tune.linked));
+        Set(TEXT("InvertLookX"),int(Tune.flipX));
+        Set(TEXT("InvertLookY"),int(Tune.flipY));
+        Set(TEXT("TrackingPercent"),Tune.tracking);
+        Set(TEXT("Volume"),Tune.master);
+        Set(TEXT("Music"),Tune.score);
+        Set(TEXT("Effects"),Tune.foley);
+        Set(TEXT("Movie"),Tune.dialogue);
+        GConfig->SetInt(Section,TEXT("Mute"),int(Mute),PlayIni);
+        GConfig->Flush(false,PlayIni);
     }
     void Limit()const{
         Number(TEXT("t.MaxFPS"),Testing?0.f:float(Caps[CapIndex]));
+        Integer(TEXT("r.VSync"),int(!Testing&&VSync));
     }
     void ApplyQuality()const{
         const bool Economy=Preset==Fast;
@@ -286,15 +321,31 @@ struct FArenaMeter {
 // The HUD registers the rows it actually painted, in navigation order.
 // Pointer and keyboard actions use the same rows, including on letterboxed displays.
 struct FArenaPanel {
+    using T=Sand::CameraTuning;
+    using K=T::Value;
     enum class View { None, Root, Options, Guide, Leaving };
-    enum class Task { Resume, Options, Guide, Leave, Return, Accept, Quality, Scale, Cap, Audio, Aim, Sky, Metrics };
+    enum class Task {
+        Resume, Options, Guide, Leave, Return, Accept, Quality, Scale, Cap, Sync, Audio, Sky, Metrics, Defaults,
+        Link, FlipX, FlipY, AimX, AimY, Tracking, Master, Score, Effects, Movie
+    };
+    static constexpr float TrackStart=321.f,TrackEnd=547.f,NumberStart=570.f;
+    static bool Slider(Task What){return What>=Task::AimX&&What<=Task::Movie;}
+    static K Channel(Task What){return static_cast<K>(int(What)-int(Task::AimX));}
     struct Row { Task Id; Folio::Area Box; float Left=0; };
     Row Rows[10]{};
-    int Count=0;
+    Folio::Area Tabs[3]{};
+    int Count=0,Tab=0;
     View Drawn=View::None;
     Task Focus=Task::Resume;
-    bool Settings=false;
-    float LastX=-1,LastY=-1;
+    T::Editor Edit;
+    bool Settings=false,Dragging=false;
+    float LastX=-1,LastY=-1,X=0,Y=0;
+    void SelectTab(int Index){
+        Tab=(Index+3)%3;
+        Focus=Tab==0?Task::Quality:Tab==1?Task::AimX:Task::Master;
+        Dragging=false;
+        Edit={};LastX=LastY=-1;
+    }
     View Current(bool Pause,bool Help,bool Confirm)const{
         if(Confirm)return View::Leaving;
         if(Help)return View::Guide;
@@ -304,7 +355,8 @@ struct FArenaPanel {
         Count=0;
         if(Page==Drawn)return;
         LastX=LastY=-1;
-        if(Page==View::Options)Focus=Task::Quality;
+        Edit={};Dragging=false;
+        if(Page==View::Options)SelectTab(Tab);
         else if(Page==View::Leaving||Page==View::Guide)Focus=Task::Return;
         else if(Drawn==View::Options)Focus=Task::Options;
         else if(Drawn==View::Guide)Focus=Task::Guide;
@@ -323,19 +375,32 @@ struct FArenaPanel {
             return;
         }
     }
-    int Pointer(float X,float Y,int W,int H,bool Click){
+    float Fraction()const{return (X-TrackStart)/(TrackEnd-TrackStart);}
+    int Pointer(float RawX,float RawY,int W,int H,bool Click){
         const float S=FMath::Min(W/1440.f,H/810.f);
         if(S<=0)return 0;
-        const bool Moved=LastX>=0&&(X!=LastX||Y!=LastY);
+        X=(RawX-(W-1440*S)*.5f)/S;
+        Y=(RawY-(H-810*S)*.5f)/S;
+        const bool Moved=LastX>=0&&(LastX!=X||LastY!=Y);
         LastX=X;LastY=Y;
-        if(!Moved&&!Click)return 0;
-        X=(X-(W-1440*S)*.5f)/S;
-        Y=(Y-(H-810*S)*.5f)/S;
+        if(Dragging||(!Moved&&!Click)||(!Click&&Edit.active))return 0;
+        if(Click&&Drawn==View::Options){
+            for(int I=0;I<3;++I)if(Tabs[I].contains(X,Y)){
+                SelectTab(I);
+                return 0;
+            }
+            Edit={};
+        }
         for(int I=0;I<Count;++I){
             const auto& Item=Rows[I];
             if(!Item.Box.contains(X,Y))continue;
             Focus=Item.Id;
             if(!Click)return 0;
+            if(Slider(Focus)){
+                if(X>=NumberStart)return 1;
+                if(X>=TrackStart-10.f&&X<=TrackEnd+10.f)Dragging=true;
+                return 0;
+            }
             return Item.Left>0&&X<Item.Left?-1:1;
         }
         return 0;
@@ -424,6 +489,8 @@ struct FArenaRuntime
 #include "StoryCamera.inl"
     TSharedPtr<const FCompositeFont> BookFace;
     Folio::Link Hover=Folio::Link::NoneHere;
+    static constexpr Folio::Area TitleSettings{340,636,200,46};
+    bool OverSettings=false;
     Folio::Page Menu() const {
         using Page=Folio::Page;
         const bool Busy=Story.active()||(Arrival.active()&&!Paused)||Verify||Reel||InputTest||TeamTest;
@@ -439,7 +506,8 @@ struct FArenaRuntime
         Intro=1.5f;Transition=true;Entrance=(Duel.playerView||InputTest)?0.f:2.35f;
         Duel.prev=Held;
     }
-    int Best[6]={},Sens=3;
+    int Best[6]={};
+    Sand::CameraTuning Tune;
     int RecordIndex()const{return 2*int(Duel.series)+int(Duel.veteran);}
     float Clock=0, Intro=0,FrameStep=1.f/60;
     FString Record[6]={FPaths::ProjectSavedDir()/TEXT("ArenaRecord.txt"),
@@ -581,14 +649,16 @@ struct FArenaRuntime
         Pulse(EKeys::Tab,15);Pulse(EKeys::F1,24);Pulse(EKeys::Enter,45);Pulse(EKeys::Enter,58);
         Pulse(EKeys::W,65,12);Pulse(EKeys::MiddleMouseButton,66);Pulse(EKeys::Q,70);
         Pulse(EKeys::LeftMouseButton,80,9);Pulse(EKeys::P,115);
-        Pulse(EKeys::M,125);Pulse(EKeys::Right,131);Pulse(EKeys::P,147);
+        Pulse(EKeys::Down,118);Pulse(EKeys::Enter,121);Pulse(EKeys::M,125);
+        Pulse(EKeys::Tab,128);Pulse(EKeys::Enter,131);Pulse(EKeys::Four,134);Pulse(EKeys::Enter,137);
+        Pulse(EKeys::Escape,143);Pulse(EKeys::P,147);
         if(CheckFrame==37||CheckFrame==137){
             FScreenshotRequest::RequestScreenshot(FPaths::ProjectSavedDir()/
                 FString::Printf(TEXT("Controls%d.png"),CheckFrame),false,false);
         }
-        if(CheckFrame==139){
-            UE_LOG(LogTemp,Display,TEXT("ARENA_INPUT paused=%d mute=%d sens=%d focused=%d zone=%d hits=%d pos=%.2f veteran=%d"),
-                int(Paused),int(Muted),Sens,int(Duel.focused),Duel.a.target,Duel.hits,Duel.a.p.x,int(Duel.veteran));
+        if(CheckFrame==141){
+            UE_LOG(LogTemp,Display,TEXT("ARENA_INPUT paused=%d mute=%d sens=%.3g focused=%d zone=%d hits=%d pos=%.2f veteran=%d"),
+                int(Paused),int(Muted),double(Tune.x)/100.,int(Duel.focused),Duel.a.target,Duel.hits,Duel.a.p.x,int(Duel.veteran));
         }
         if(CheckFrame==160){
             UE_LOG(LogTemp,Display,TEXT("ARENA_INPUT_END title=%d paused=%d"),int(Title),int(Paused));
@@ -652,9 +722,16 @@ struct FArenaRuntime
         Sky.sky=FMath::Max(0,Sky.forced);
         Sky.next=15;
     }
+    float GameGain()const{return Muted?0.f:Tune.master*.01f;}
+    float MovieGain()const{return GameGain()*.32f*Tune.dialogue*.01f;}
+    void ApplySound(){
+        Mixer.bed.channels(Tune.score,Tune.foley);
+        if(Output.IsValid()&&!Story.active())Output->SetVolumeMultiplier(GameGain());
+    }
     void SoundToggle(){
         Muted=!Muted;
-        Graphics.Save(Sens,Muted);
+        ApplySound();
+        Graphics.Save(Tune,Muted);
     }
     void PanelInput(APlayerController* PC,int W,int H){
         using Task=FArenaPanel::Task;
@@ -678,15 +755,58 @@ struct FArenaRuntime
         auto Back=[&](){
             if(Confirm)Confirm=false;
             else if(Help)Help=false;
-            else if(Panel.Settings)Panel.Settings=false;
+            else if(Panel.Settings){Panel.Settings=false;if(Title)Paused=false;}
             else Resume();
-            if(Title)Panel.Close();
+            if(Title&&!Paused)Panel.Close();
         };
-        if(Press(EKeys::Escape)||Press(EKeys::P)){Back();return;}
+        auto SaveInput=[&](){ApplySound();Graphics.Save(Tune,Muted);};
+        using T=Sand::CameraTuning;
+        using K=T::Value;
+        auto& Edit=Panel.Edit;
+        const bool Shift=PC->IsInputKeyDown(EKeys::LeftShift)||PC->IsInputKeyDown(EKeys::RightShift);
+        const bool Escape=Press(EKeys::Escape)||Press(EKeys::P);
+        if(Panel.Dragging){
+            const K Key=Panel.Channel(Panel.Focus);
+            if(!Escape&&(Click||PC->IsInputKeyDown(EKeys::LeftMouseButton))){
+                Tune.set(Key,T::position(Key,Panel.Fraction()));
+                ApplySound();
+            }else{
+                Panel.Dragging=false;
+                SaveInput();
+            }
+            return;
+        }
+        if(Edit.active){
+            if(Escape){Edit={};return;}
+            if(Press(EKeys::Enter)){
+                if(Edit.commit(Tune))SaveInput();
+                return;
+            }
+            if(Press(EKeys::BackSpace))Edit.erase();
+            if(Press(EKeys::Delete)){Edit.selected=true;Edit.erase();}
+            if(Press(EKeys::A)&&(PC->IsInputKeyDown(EKeys::LeftControl)||PC->IsInputKeyDown(EKeys::RightControl)))
+                Edit.selected=true;
+            static const FKey MainKeys[]={EKeys::Zero,EKeys::One,EKeys::Two,EKeys::Three,EKeys::Four,
+                EKeys::Five,EKeys::Six,EKeys::Seven,EKeys::Eight,EKeys::Nine};
+            static const FKey NumberPad[]={EKeys::NumPadZero,EKeys::NumPadOne,EKeys::NumPadTwo,EKeys::NumPadThree,
+                EKeys::NumPadFour,EKeys::NumPadFive,EKeys::NumPadSix,EKeys::NumPadSeven,EKeys::NumPadEight,EKeys::NumPadNine};
+            for(int I=0;I<10;++I)if(Press(MainKeys[I])||Press(NumberPad[I]))Edit.append(char('0'+I));
+            if(Press(EKeys::Decimal)||Press(EKeys::Period)||Press(EKeys::Comma))Edit.append('.');
+            return;
+        }
+        if(Escape){Back();return;}
+        if(Panel.Drawn==View::Options){
+            if(Press(EKeys::Tab)){Panel.SelectTab(Panel.Tab+(Shift?-1:1));return;}
+            if(Panel.Tab&&(Press(EKeys::R)||(Panel.Focus==Task::Defaults&&(Side||Press(EKeys::Enter))))){
+                if(Panel.Tab==1)Tune.resetMouse();
+                else{Tune.resetSound();Muted=false;}
+                SaveInput();return;
+            }
+        }
         if(Press(EKeys::M)){SoundToggle();return;}
         if(Press(EKeys::F1)&&!Confirm){
             Help=!Help;
-            if(!Help&&Title)Panel.Close();
+            if(!Help&&Title&&!Paused)Panel.Close();
             return;
         }
         if(Press(EKeys::T)&&Paused&&Panel.Drawn==View::Root){Confirm=true;return;}
@@ -695,14 +815,19 @@ struct FArenaRuntime
         const int Arrow=int(Press(EKeys::Right))-int(Press(EKeys::Left));
         if(Nav){Panel.Move(Nav);return;}
         if(Arrow&&Panel.Drawn==View::Leaving){Panel.Move(Arrow);return;}
-        if(Arrow&&Panel.Drawn==View::Root){
-            Sens=FMath::Clamp(Sens+Arrow,1,6);
-            Graphics.Save(Sens,Muted);
-            return;
+        if(Panel.Drawn==View::Options&&Panel.Slider(Panel.Focus)){
+            const K Key=Panel.Channel(Panel.Focus);
+            if(Side||Press(EKeys::Enter)){Edit.begin(Key,Tune);return;}
+            if(Press(EKeys::Home))Tune.set(Key,T::low(Key));
+            else if(Press(EKeys::End))Tune.set(Key,T::high(Key));
+            else if(Arrow)Tune.set(Key,Tune.read(Key)+Arrow*(Shift?10:1));
+            else return;
+            SaveInput();return;
         }
         if(!Side&&!Press(EKeys::Enter)&&!(Arrow&&Panel.Drawn==View::Options&&Panel.Focus!=Task::Return))return;
         const int Step=Side?Side:Arrow?Arrow:1;
         switch(Panel.Focus){
+        case Task::Defaults:return;
         case Task::Resume: Resume();return;
         case Task::Options: Panel.Settings=true;return;
         case Task::Guide: Help=true;return;
@@ -725,11 +850,16 @@ struct FArenaRuntime
         case Task::Scale: Graphics.Select(Step);Graphics.Apply(Video,W,H);break;
         case Task::Cap: Graphics.CapIndex=(Graphics.CapIndex+Step+5)%5;Graphics.Limit();break;
         case Task::Audio: SoundToggle();return;
-        case Task::Aim: Sens=FMath::Clamp(Sens+Step,1,6);break;
+        case Task::Sync: Graphics.VSync=!Graphics.VSync;Graphics.Limit();break;
+        case Task::Link: Tune.link(!Tune.linked);break;
+        case Task::FlipX: Tune.flipX=!Tune.flipX;break;
+        case Task::FlipY: Tune.flipY=!Tune.flipY;break;
+        case Task::AimX: case Task::AimY: case Task::Tracking:
+        case Task::Master: case Task::Score: case Task::Effects: case Task::Movie:return;
         case Task::Sky: WeatherStep(Step);return;
         case Task::Metrics: ShowDebug=!ShowDebug;return;
         }
-        Graphics.Save(Sens,Muted);
+        Graphics.Save(Tune,Muted);
     }
     // -ArenaPauseTest -RenderOffscreen -unattended. Use the HUD's real row
     // bounds instead of a second list of screen coordinates in the driver.
@@ -755,6 +885,36 @@ struct FArenaRuntime
             }
             if(Frame==At)Probe.Test(false);
         };
+        if(Frame==12){
+            // Use a unique standalone fixture, never the player's preferences.
+            FArenaGraphics SavedState;
+            SavedState.PlayIni=FConfigCacheIni::NormalizeConfigIniPath(FPaths::ConvertRelativePathToFull(
+                FPaths::ProjectSavedDir()/(TEXT("Tuning-")+FGuid::NewGuid().ToString()+TEXT(".ini"))));
+            const FString Legacy=TEXT("[BBAEBIUS.Play]\nSensitivity=4\nLookX100=-7\nVolume=340\n");
+            const bool Written=FFileHelper::SaveStringToFile(Legacy,*SavedState.PlayIni,FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM);
+            Probe.Test(Written&&SavedState.PlayIni!=GGameUserSettingsIni);
+            if(Written&&GConfig&&SavedState.PlayIni!=GGameUserSettingsIni){
+                Sand::CameraTuning Example;
+                bool Silent=false;
+                GConfig->LoadFile(SavedState.PlayIni);
+                SavedState.Restore(Example,Silent);
+                Probe.Test(Example.x==400&&Example.y==400&&Example.master==100);
+                Example.x=237;Example.y=609;Example.linked=false;Example.flipY=true;
+                Example.tracking=63;Example.master=42;Example.score=36;Example.foley=51;Example.dialogue=32;
+                SavedState.SaveInput=SavedState.Persistent=true;
+                SavedState.VSync=true;SavedState.CapIndex=1;
+                SavedState.Save(Example,true);
+                GConfig->UnloadFile(SavedState.PlayIni);
+                GConfig->LoadFile(SavedState.PlayIni);
+                FArenaGraphics Reloaded;
+                Reloaded.PlayIni=SavedState.PlayIni;
+                Sand::CameraTuning Copy;
+                Reloaded.Restore(Copy,Silent);
+                Probe.Test(Silent&&Reloaded.VSync&&Reloaded.CapIndex==1&&Copy.x==237&&Copy.y==609&&
+                    !Copy.linked&&Copy.flipY&&Copy.tracking==63&&Copy.master==42&&Copy.score==36&&Copy.foley==51&&Copy.dialogue==32);
+                GConfig->UnloadFile(SavedState.PlayIni);
+            }
+        }
         if(Frame==55)Probe.Capture(TEXT("Fight"));
         Pulse(EKeys::Escape,65);
         if(Frame==74){
@@ -774,8 +934,8 @@ struct FArenaRuntime
         if(Frame==110)Probe.Test(Graphics.Preset==FArenaGraphics::Balanced);
         Pick(Task::Cap,113,true);
         if(Frame==119)Probe.Test(Graphics.CapIndex==1);
-        Pick(Task::Audio,122);Pick(Task::Aim,127);
-        if(Frame==134)Probe.Test(Muted&&Sens==4);
+        Pulse(EKeys::M,122);
+        if(Frame==134)Probe.Test(Muted&&Tune.x==300);
         Pulse(EKeys::M,136);
         Pick(Task::Scale,139);
         if(Frame==142)Probe.Test(Graphics.Requested!=Probe.Mode);
@@ -784,48 +944,101 @@ struct FArenaRuntime
         if(Probe.RTX)Pick(Task::Scale,147,true);
         Pick(Task::Scale,151,true);
         if(Frame==156)Probe.Test(Graphics.Requested==Probe.Mode&&Video.Active==Probe.RTX);
-        Pulse(EKeys::Escape,158);
-        Pick(Task::Guide,164);
-        if(Frame==171){
+        Pulse(EKeys::Tab,159);
+        if(Frame==164)Probe.Test(Panel.Tab==1&&Panel.Focus==Task::AimX);
+        Pick(Task::AimX,166);
+        Pulse(EKeys::Two,170);Pulse(EKeys::Period,174);Pulse(EKeys::Three,178);Pulse(EKeys::NumPadSeven,182);
+        if(Frame==185)Probe.Test(Panel.Edit.active&&Tune.x==300);
+        Pulse(EKeys::Enter,186);
+        if(Frame==190)Probe.Test(!Panel.Edit.active&&Tune.x==237&&Tune.y==237);
+        Pick(Task::Link,192);
+        Pick(Task::FlipY,196);
+        if(Frame==199)Probe.Test(!Tune.linked&&Tune.flipY);
+        auto Drag=[&](Task What,int At,float Target){
+            Pulse(EKeys::LeftMouseButton,At,7);
+            if(Frame<At||Frame>At+8)return;
+            for(int I=0;I<Panel.Count;++I)if(Panel.Rows[I].Id==What){
+                const float Portion=Frame<=At+1?.14f:Target;
+                Probe.X=Panel.TrackStart+Portion*(Panel.TrackEnd-Panel.TrackStart);
+                Probe.Y=Panel.Rows[I].Box.y+(Frame<=At+1?0.f:133.f);
+                return;
+            }
+            if(Frame==At)Probe.Test(false);
+        };
+        Drag(Task::AimY,201,.60f);
+        if(Frame==211)Probe.Test(Tune.y==600&&Tune.x==237&&!Panel.Dragging);
+        Pulse(EKeys::Left,212);
+        Pulse(EKeys::LeftShift,216,6);Pulse(EKeys::Right,218);
+        if(Frame==224){
+            Probe.Test(Tune.y==609&&Tune.x==237&&Tune.look(1,2,false).pitch>0);
+            Probe.Capture(TEXT("Mouse"));
+        }
+        Pulse(EKeys::Enter,226);Pulse(EKeys::BackSpace,230);Pulse(EKeys::Enter,234);
+        if(Frame==238)Probe.Test(Panel.Edit.active&&Panel.Edit.invalid&&Tune.y==609);
+        Pulse(EKeys::Escape,239);
+        if(Frame==243)Probe.Test(!Panel.Edit.active&&Tune.y==609&&Paused);
+        Pulse(EKeys::R,245);
+        if(Frame==249)Probe.Test(Tune.x==300&&Tune.y==300&&Tune.linked&&!Tune.flipY);
+        Pulse(EKeys::LeftMouseButton,250);
+        if(Frame==250||Frame==251){Probe.X=Panel.Tabs[2].x;Probe.Y=Panel.Tabs[2].y;}
+        if(Frame==254)Probe.Test(Panel.Tab==2&&Panel.Focus==Task::Master);
+        Drag(Task::Master,255,.36f);
+        Drag(Task::Score,266,.67f);
+        if(Frame==277){
+            Probe.Test(Tune.master==36&&Tune.score==67&&FMath::IsNearlyEqual(Mixer.bed.music,.67f,1.e-6f)&&
+                       FMath::IsNearlyEqual(GameGain(),.36f,1.e-6f));
+            Probe.Capture(TEXT("Audio"));
+        }
+        Pick(Task::Audio,280);
+        if(Frame==284)Probe.Test(Muted&&GameGain()==0.f&&MovieGain()==0.f);
+        Pick(Task::Defaults,285);
+        if(Frame==289)Probe.Test(!Muted&&Tune.master==100&&Tune.score==100&&GameGain()==1.f);
+        Pulse(EKeys::Tab,291);
+        if(Frame==296)Probe.Test(Panel.Tab==0&&Panel.Focus==Task::Quality);
+        Pulse(EKeys::Escape,302);
+        Pick(Task::Guide,308);
+        if(Frame==315){
             Probe.Test(Panel.Drawn==View::Guide&&Help);
             Probe.Capture(TEXT("Guide"));
         }
-        Pulse(EKeys::Enter,175);
-        Pick(Task::Leave,182);
-        if(Frame==189){
+        Pulse(EKeys::Enter,319);
+        Pick(Task::Leave,326);
+        if(Frame==333){
             Probe.Test(Panel.Drawn==View::Leaving&&Panel.Focus==Task::Return);
             Probe.Capture(TEXT("Confirm"));
         }
-        Pulse(EKeys::Enter,192);
-        Pulse(EKeys::LeftMouseButton,195);
-        if(Frame==195||Frame==196){Probe.X=1190;Probe.Y=590;}
-        if(Frame==198){
+        Pulse(EKeys::Enter,336);
+        Pulse(EKeys::LeftMouseButton,339);
+        if(Frame==339||Frame==340){Probe.X=1190;Probe.Y=590;}
+        if(Frame==342){
             Probe.Test(Panel.Drawn==View::Root&&!Confirm&&Paused&&!Title);
             Probe.Test(!Muted&&Duel.roundTime==Probe.Time&&Duel.purse.gold==Probe.Gold);
         }
-        Pick(Task::Resume,200,false,10);
-        if(Frame==206)Probe.Test(!Paused&&!Title&&Duel.roundTime>Probe.Time&&
+        Pick(Task::Resume,344,false,10);
+        if(Frame==350)Probe.Test(!Paused&&!Title&&Duel.roundTime>Probe.Time&&
             !(Duel.prev&Sand::Light)&&(BlockedButtons&Sand::Light));
-        if(Frame==216)Probe.Test(!(BlockedButtons&Sand::Light));
-        Pulse(EKeys::P,220);Pulse(EKeys::T,226);
-        Pick(Task::Accept,234);
-        if(Frame==241)Probe.Test(Title&&!Paused&&!Confirm&&Duel.wins()==0);
-        Pulse(EKeys::Escape,244);Pulse(EKeys::Escape,250);
-        if(Frame==257){
+        if(Frame==360)Probe.Test(!(BlockedButtons&Sand::Light));
+        Pulse(EKeys::P,364);Pulse(EKeys::T,370);
+        Pick(Task::Accept,378);
+        if(Frame==385)Probe.Test(Title&&!Paused&&!Confirm&&Duel.wins()==0);
+        Pulse(EKeys::F10,388);
+        if(Frame==392)Probe.Test(Title&&Paused&&Panel.Drawn==View::Options);
+        Pulse(EKeys::Escape,394);
+        if(Frame==401){
             Probe.Test(Title&&!Confirm&&!Help);
             Meter.Reset(Duel);Title=false;
             Probe.Test(Arrival.begin(Duel));
         }
-        Pulse(EKeys::Escape,269);
-        if(Frame==276){
+        Pulse(EKeys::Escape,413);
+        if(Frame==420){
             Probe.Test(Paused&&Arrival.active()&&Panel.Drawn==View::Root);
             Probe.Time=Arrival.age();
             Probe.Capture(TEXT("Court"));
         }
-        Pulse(EKeys::Enter,281);
-        if(Frame==287)Probe.Test(!Paused&&Arrival.active()&&Arrival.age()>Probe.Time);
-        Pulse(EKeys::Enter,291);
-        if(Frame==302){
+        Pulse(EKeys::Enter,425);
+        if(Frame==431)Probe.Test(!Paused&&Arrival.active()&&Arrival.age()>Probe.Time);
+        Pulse(EKeys::Enter,435);
+        if(Frame==446){
             Probe.Test(!Arrival.active()&&!Paused&&!Title);
             int W=0,H=0;PC->GetViewportSize(W,H);
             const FString Report=FString::Printf(TEXT("ARENA_PAUSE checks=%d failures=%d frames=%d width=%d height=%d dlss=%d failed=%s"),
@@ -844,12 +1057,16 @@ struct FArenaRuntime
         using Link=Folio::Link;
         const auto Page=Menu();
         Hover=Link::NoneHere;
+        OverSettings=false;
         if(Page!=Folio::Page::Outside){
             int32 ViewW=0,ViewH=0;
             float Mx=0,My=0;
             PC->GetViewportSize(ViewW,ViewH);
             if(PC->GetMousePosition(Mx,My)){
                 Hover=Folio::hit(Page,Mx,My,ViewW,ViewH);
+                const float Scale=FMath::Min(ViewW/1440.f,ViewH/810.f);
+                if(Page==Folio::Page::Front&&Scale>0)
+                    OverSettings=TitleSettings.contains((Mx-(ViewW-1440*Scale)*.5f)/Scale,(My-(ViewH-810*Scale)*.5f)/Scale);
             }
         }
         const Link Click=PC->WasInputKeyJustPressed(EKeys::LeftMouseButton)?Hover:Link::NoneHere;
@@ -867,19 +1084,23 @@ struct FArenaRuntime
         int Keys=ReadButtons(PC);
         int32 OutputW=0,OutputH=0;
         PC->GetViewportSize(OutputW,OutputH);
-        const bool NextMode=Press(EKeys::F5)&&!Meter.Run;
+        const bool Quick=!Meter.Run&&!Panel.Edit.active&&!Panel.Dragging;
+        const bool NextMode=Press(EKeys::F5)&&Quick;
         if(NextMode)Graphics.Select(1);
         if(!Video.Set||NextMode||Graphics.Size!=FIntPoint(OutputW,OutputH)){
             Graphics.Apply(Video,OutputW,OutputH);
-            if(NextMode)Graphics.Save(Sens,Muted);
+            if(NextMode)Graphics.Save(Tune,Muted);
         }
-        if(!Meter.Run&&Press(EKeys::F6))WeatherStep(1);
-        if(!Meter.Run&&Press(EKeys::F3))ShowDebug=!ShowDebug;
+        if(Quick&&Press(EKeys::F6))WeatherStep(1);
+        if(Quick&&Press(EKeys::F3))ShowDebug=!ShowDebug;
         if(Panel.Count&&Panel.Drawn==Panel.Current(Paused,Help,Confirm)){
             Duel.clearAudioEvents();
             BlockedButtons=Keys;
             PanelInput(PC,OutputW,OutputH);
             return;
+        }
+        if(Title&&!Paused&&!Confirm&&!Help&&(Press(EKeys::F10)||(OverSettings&&Press(EKeys::LeftMouseButton)))){
+            BlockedButtons=Keys;Panel.Settings=true;Paused=true;return;
         }
         if(Arrival.active()){
             // Do not forward held attacks, movement or skip to the first live frame.
@@ -929,8 +1150,7 @@ struct FArenaRuntime
             }
             if(!Title && !InputTest && !TeamTest && Probe.Frame<0 && !FApp::HasFocus())Paused=true;
             if(Title||Paused){
-                if(Press(EKeys::Left))Sens=FMath::Max(1,Sens-1);
-                if(Press(EKeys::Right))Sens=FMath::Min(6,Sens+1);
+
                 if(Paused && Press(EKeys::T)){Confirm=!Confirm;Help=false;}
                 if(Press(EKeys::Enter)){
                     if(Confirm){
@@ -972,15 +1192,16 @@ struct FArenaRuntime
             Duel.freeLook=PC->IsInputKeyDown(EKeys::LeftAlt)&&!Director.First;
 #if !UE_BUILD_SHIPPING
             if(ViewTest){
-                if(CheckFrame==94)MouseX=1.21f/(.001f*Sens);
-                if(CheckFrame==128)MouseY=-.44f/(.001f*Sens);
-                if(CheckFrame==155)MouseX=-1.21f/(.001f*Sens);
+                if(CheckFrame==94)MouseX=1.21f/(.003f);
+                if(CheckFrame==128)MouseY=-.44f/(.003f);
+                if(CheckFrame==155)MouseX=-1.21f/(.003f);
             }
 #endif
         }
+        const auto Look=Tune.look(MouseX,MouseY,Duel.phase==Sand::Fight&&!!(Keys&Sand::Focus));
         if(!Verify && !Reel&&!Meter.Run&&Duel.phase==Sand::Fight){
             if(FMath::Abs(MouseX)+FMath::Abs(MouseY)>.1f)Director.Manual=.17f;
-            Duel.rotateView(MouseX*.001f*Sens,-MouseY*.001f*Sens);
+            Duel.rotateView(Look.yaw,Look.pitch);
         }
         const int Before=Duel.phase;
         const int PressedHere=Keys;
@@ -990,12 +1211,12 @@ struct FArenaRuntime
         // All physical input, including held attacks from the killing blow,
         // goes through the same approach, dialogue and delivery sequence.
         if(Before==Sand::Reward&&(!Verify||ShopTest)){
-            float Turn=MouseX*.001f*Sens;
+            float Turn=Look.yaw,Pitch=Look.pitch;
             int Wheel=int(Press(EKeys::MouseScrollDown))-int(Press(EKeys::MouseScrollUp));
 #if !UE_BUILD_SHIPPING
-            if(ShopTest){Turn=ShopTurn;MouseY=0;Wheel=0;}
+            if(ShopTest){Turn=ShopTurn;Pitch=0;Wheel=0;}
 #endif
-            Leaving=Visit.advance(Duel,Dt,Keys,Turn,-MouseY*.001f*Sens,Wheel);
+            Leaving=Visit.advance(Duel,Dt,Keys,Turn,Pitch,Wheel);
             Keys=0;
         }
         Duel.tick(Dt,Keys);
@@ -1134,7 +1355,7 @@ void AArenaHUD::BeginPlay()
     Runtime->Meter.Run&=!Runtime->InputTest&&!Runtime->TeamTest&&!Runtime->Verify&&!Runtime->Reel;
     const bool Test=Runtime->Verify||Runtime->InputTest||Runtime->Reel||Runtime->TeamTest||Runtime->Meter.Run;
     if(Test)Runtime->Probe.Frame=-1;
-    Runtime->Graphics.Start(Test||Runtime->Probe.Frame>=0,Runtime->Sens,Runtime->Muted);
+    Runtime->Graphics.Start(Test||Runtime->Probe.Frame>=0,Runtime->Tune,Runtime->Muted);
     BookCanvasFont=NewObject<UFont>(this);
     BookCanvasFont->FontCacheType=EFontCacheType::Runtime;
     const FString Pages=FPaths::ProjectContentDir()/TEXT("Manuscript");
@@ -1255,8 +1476,9 @@ void AArenaHUD::BeginPlay()
     CrowdSound->SetSampleRate(Sand::CloseFoley::Rate);
     CrowdSound->NumChannels=2;
     CrowdSound->Duration=INDEFINITELY_LOOPING_DURATION;
+    Runtime->ApplySound();
     Runtime->Audio(CrowdSound);
-    Runtime->Output=UGameplayStatics::SpawnSound2D(this,CrowdSound);
+    Runtime->Output=UGameplayStatics::SpawnSound2D(this,CrowdSound,Runtime->GameGain());
 }
 
 void AArenaHUD::TitleCursor(bool Visible)
@@ -1291,7 +1513,7 @@ void AArenaHUD::OpenPrologue()
     StoryAudio=NewObject<UMediaSoundComponent>(this);
     StoryAudio->SetMediaPlayer(StoryPlayer);
     StoryAudio->RegisterComponent();
-    StoryAudio->SetVolumeMultiplier(Runtime->Muted?0.f:.32f);
+    StoryAudio->SetVolumeMultiplier(Runtime->MovieGain());
     StoryAudio->Start();
     Runtime->Story.failed=!StoryPlayer->OpenFile(Movie);
 }
@@ -1328,7 +1550,7 @@ bool AArenaHUD::TickPrologue(float DeltaSeconds)
     const bool Automated=R.Verify||R.Reel||R.InputTest;
     const auto Press=[this](FKey Key){return PlayerOwner->WasInputKeyJustPressed(Key);};
     if(!Book.active()){
-        if(!R.Title||Automated)return false;
+        if(!R.Title||R.Paused||Automated)return false;
         int32 ScreenW=0,ScreenH=0;
         float MouseX=0,MouseY=0;
         PlayerOwner->GetViewportSize(ScreenW,ScreenH);
@@ -1372,8 +1594,8 @@ bool AArenaHUD::TickPrologue(float DeltaSeconds)
         CrowdSound->ResetAudio();
         if(R.Output.IsValid())R.Output->SetPaused(false);
     }
-    float Gain=R.Muted?0.f:1.f-Book.darkness();
-    if(StoryAudio)StoryAudio->SetVolumeMultiplier(Gain*.32f);
+    const float Gain=R.GameGain()*(1.f-Book.darkness());
+    if(StoryAudio)StoryAudio->SetVolumeMultiplier(R.MovieGain()*(1.f-Book.darkness()));
     if(Book.stage==StoryFlow::Stage::LeaveTitle){
         if(R.Output.IsValid())R.Output->SetVolumeMultiplier(Gain);
         R.Audio(CrowdSound);
@@ -1381,7 +1603,7 @@ bool AArenaHUD::TickPrologue(float DeltaSeconds)
     // Rebuild both fighters and the entrance camera behind the fade from black.
     if(!Book.active()||Book.stage==StoryFlow::Stage::EnterArena){
         R.BlockedButtons=ReadButtons(PlayerOwner);
-        if(R.Output.IsValid())R.Output->SetVolumeMultiplier(1.f-Book.darkness());
+        if(R.Output.IsValid())R.Output->SetVolumeMultiplier(Gain);
         return false;
     }
     return true;

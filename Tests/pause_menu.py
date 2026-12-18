@@ -14,7 +14,7 @@ import sys
 import tempfile
 import unittest
 
-SHOTS = ("Fight", "Pause", "Settings", "Guide", "Confirm", "Court")
+SHOTS = ("Fight", "Pause", "Settings", "Mouse", "Audio", "Guide", "Confirm", "Court")
 REPORT = "ArenaPauseTest.txt"
 
 
@@ -25,9 +25,9 @@ def parse(text, width, height, tsr):
     result = dict(pair.split("=", 1) for pair in parts[1:])
     if len(result) != len(parts) - 1:
         raise ValueError("Duplicate fields")
-    if int(result["checks"]) < 21 or int(result["failures"]) != 0 or result["failed"] != "none":
+    if int(result["checks"]) < 39 or int(result["failures"]) != 0 or result["failed"] != "none":
         raise ValueError("Replay failed: " + text.strip())
-    if int(result["frames"]) != 302 or (int(result["width"]), int(result["height"])) != (width, height):
+    if int(result["frames"]) != 446 or (int(result["width"]), int(result["height"])) != (width, height):
         raise ValueError("Wrong replay or viewport")
     if result["dlss"] not in ("0", "1") or tsr and result["dlss"] != "0":
         raise ValueError("Incorrect upscaler")
@@ -75,11 +75,11 @@ def run(windows, width, height, tsr):
 
 
 class PauseChecks(unittest.TestCase):
-    sample = "ARENA_PAUSE checks=21 failures=0 frames=302 width=1280 height=720 dlss=0 failed=none"
+    sample = "ARENA_PAUSE checks=39 failures=0 frames=446 width=1280 height=720 dlss=0 failed=none"
 
     def test_replay_gate(self):
-        self.assertEqual(parse(self.sample, 1280, 720, True)["checks"], "21")
-        for bad in ("dlss=1", "checks=20", "width=640", "failures=2", "frames=20", "failed=none_74"):
+        self.assertEqual(parse(self.sample, 1280, 720, True)["checks"], "39")
+        for bad in ("dlss=1", "checks=38", "width=640", "failures=2", "frames=20", "failed=none_74"):
             key = bad.partition("=")[0]
             text = " ".join(bad if item.startswith(key + "=") else item for item in self.sample.split())
             with self.subTest(bad=bad), self.assertRaises(ValueError):
