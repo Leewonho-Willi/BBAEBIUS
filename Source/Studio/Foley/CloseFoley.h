@@ -19,6 +19,7 @@ struct CloseFoley {
     } voices[Capacity];
     float chamber[2][8192]={},previous=0,breathing[2]={},reverb=0,level=0;
     int write=0,links=0,stop=0,last[Count]={};
+    float takeLevel=1;
     unsigned issued=0;
     unsigned accents[2]{};
     bool ready=false;
@@ -199,6 +200,9 @@ struct CloseFoley {
                 float mono=ambient[s/2]*(ready?.25f:1.f)/32768;
                 float l=s%2?mono:(mono+previous)*.5f,r=l;
                 previous=mono;
+                // Match the 24 kHz bed's gain ramp at 48 kHz.
+                // Apply before the chamber, preserving tails and voice cursors.
+                takeLevel+=(bed.effects-takeLevel)*.004f;
                 if(!paused)for(auto& v:voices){
                     if(v.id<0)continue;
                     if(v.delay>0){--v.delay;continue;}
@@ -220,6 +224,7 @@ struct CloseFoley {
                         if(v.release<=0){v.id=-1;continue;}
                         env*=v.release;
                     }
+                    env*=takeLevel;
                     l+=v.history*v.ampL*env;r+=v.history*v.ampR*env;
                 }
                 // Early reflections at the stone passage and a longer, diffuse
