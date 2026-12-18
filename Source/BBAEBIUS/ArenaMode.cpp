@@ -1905,6 +1905,13 @@ void AArenaHUD::Tick(float DeltaSeconds)
     if(!Runtime->Title&&!Runtime->Arrival.active()&&Game.phase==Sand::Fight&&Runtime->Entrance<=0)Angle.Roll=Runtime->Director.Bank;
     ViewCamera->SetActorLocationAndRotation(Eye,Angle);
     int32 W,H;PlayerOwner->GetViewportSize(W,H);
+    // The lens already includes the aspect adjustment. Reserve the authored
+    // gate for story shots and let player-controlled views use the full window.
+    const bool FieldView=Game.field&&!Runtime->Title&&!Runtime->Arrival.active()&&
+        Runtime->Entrance<=0&&Game.phase==Sand::Fight;
+    Camera->SetConstraintAspectRatio(!FieldView);
+    Camera->bOverrideAspectRatioAxisConstraint=FieldView;
+    if(FieldView)Camera->SetAspectRatioAxisConstraint(AspectRatio_MaintainXFOV);
     if(H>0)Camera->SetFieldOfView(2.f*FMath::RadiansToDegrees(FMath::Atan(
         FMath::Tan(FMath::DegreesToRadians(Lens*.5f))*FMath::Clamp(float(W)/H,1.25f,2.5f)/1.77778f)));
 #if !UE_BUILD_SHIPPING
@@ -1950,6 +1957,26 @@ void AArenaHUD::DrawHUD()
 #endif
     const auto& G=R.Duel;
     float W=Canvas->SizeX,H=Canvas->SizeY,S=FMath::Min(W/1440.f,H/810.f);
+#if !UE_BUILD_SHIPPING
+    if((R.Probe.Frame==55 || (R.ViewTest&&(R.CheckFrame==45||R.CheckFrame==53||
+        R.CheckFrame==69||R.CheckFrame==88||R.CheckFrame==178||R.CheckFrame==198||R.CheckFrame==220)))&&W>0&&H>0){
+        auto Ratio=[&](FVector P){
+            FVector2D Pixel;
+            if(!PlayerOwner->ProjectWorldLocationToScreen(P,Pixel))return FVector2D(-1,-1);
+            return FVector2D(Pixel.X/W,Pixel.Y/H);
+        };
+        const auto PlayerHead=Ratio(WorldPoint(G.a.p)+FVector(0,0,163));
+        const auto PlayerFeet=Ratio(WorldPoint(G.a.p));
+        const auto EnemyHead=Ratio(WorldPoint(G.b.p)+FVector(0,0,163));
+        const auto Feet=Ratio(WorldPoint(G.b.p));
+        const auto CameraEye=ViewCamera->GetActorLocation();
+        const auto Angles=ViewCamera->GetActorRotation();
+        UE_LOG(LogTemp,Display,TEXT("ARENA_COMPOSITION frame=%d width=%.0f height=%.0f first=%d side=%.0f hero=%.4f,%.4f stance=%.4f,%.4f rival=%.4f,%.4f feet=%.4f,%.4f eye=%.1f,%.1f,%.1f yaw=%.2f tilt=%.2f offset=%.3f,%.3f"),
+            R.ViewTest?R.CheckFrame:R.Probe.Frame,W,H,int(R.Director.First),R.Director.Shoulder,
+            PlayerHead.X,PlayerHead.Y,PlayerFeet.X,PlayerFeet.Y,EnemyHead.X,EnemyHead.Y,Feet.X,Feet.Y,
+            CameraEye.X,CameraEye.Y,CameraEye.Z,Angles.Yaw,Angles.Pitch,ViewCamera->GateOffset.X,ViewCamera->GateOffset.Y);
+    }
+#endif
     if(S<=0)return;
     float X0=(W-1440*S)*.5f, Y0=(H-810*S)*.5f;
     using C=FLinearColor;
