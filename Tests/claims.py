@@ -37,7 +37,7 @@ def test(box):
                GIT_COMMITTER_EMAIL="seat@example.invalid", GIT_CONFIG_GLOBAL=os.devnull,
                GIT_TERMINAL_PROMPT="0", GIT_CONFIG_NOSYSTEM="1")
     git(master, "init", "--object-format=sha256", "-b", "main")
-    for f in ("Docs/Jobs.json", "Docs/Assignments.json", "Scripts/Claim.py"):
+    for f in ("Docs/Jobs.json", "Docs/Workshop.json", "Docs/Assignments.json", "Scripts/Claim.py"):
         (master / f).parent.mkdir(exist_ok=True)
         shutil.copy2(ROOT / f, master / f)
     git(master, "add", ".")
@@ -139,6 +139,8 @@ def test(box):
         other = box / "queue"
         if not other.exists():
             git(box, "clone", "--no-local", "-b", "team/queue", str(origin), str(other))
+        else:
+            git(other, "pull", "--ff-only", "origin", "team/queue")
         (other / "Docs/Assignments.json").write_text(json.dumps(data))
         git(other, "commit", "-qam", "fixture")
         git(other, "push", "origin", "HEAD")
@@ -150,10 +152,32 @@ def test(box):
                                              branch="work/" + seat.lower() + "/arena-01-" + token[:10]))
     after["backlog"][more[0].split()[0]].update(state="done", revision=latest)
     change_queue(after)
+    waiting = {assigned[i].split()[0] for i in (5, 6)}
+    old = snapshot()
+    assert "Q1 available" in session(first, "status")
+    # All original tasks are occupied. Continue over the section boundary.
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        list(pool.map(submit, (5, 6)))
+        next_up = list(pool.map(lambda i: session(clones[i], "next"), (5, 6)))
+    assert {a.split()[0] for a in next_up} == {"Q1", "Q2"}
+    assert all("Sand::Mesh" in a and "공통 검사" in a for a in next_up)
+    after = snapshot()
+    assert after["backlog"] == old["backlog"] and len(after["workshop"]) == 2
+    for k, entry in old["claims"].items():
+        if k not in waiting:
+            assert after["claims"][k] == entry
+    assert session(clones[5], "start") == next_up[0]
+    print("Workshop handoff passed, old assignment sections preserved.", flush=True)
+    workshop = json.loads((master / "Docs/Workshop.json").read_text())["workshop"]
+    for n, seat in enumerate(workshop, 100):
+        token = f"{n:024x}"
+        after["workshop"].setdefault(seat, dict(ticket=token, state="active", base=latest,
+                                              branch="work/" + seat.lower() + "/arena-01-" + token[:10]))
+    change_queue(after)
     assert "already assigned" in session(first, "next", ok=False)
     assert snapshot() == after and git(origin, "rev-parse", "main") == latest
     assert "available" not in session(first, "status")
-    print("QUEUE PASS 8 independent clients, 4 new tasks, retries, handoff, full backlog and SHA-256 main preserved.")
+    print("QUEUE PASS 8 independent clients, 6 follow-up tasks, retries, handoff, full backlog and workshop and SHA-256 main preserved.")
 
 
 if __name__ == "__main__":

@@ -19,7 +19,13 @@ SPEC = json.loads((ROOT / "Docs/Jobs.json").read_text(encoding="utf-8-sig"))
 EXTRA = SPEC.get("backlog", {})
 if set(EXTRA).intersection(SPEC["jobs"]):
     raise ValueError("Duplicate job code.")
-JOBS = {**SPEC["jobs"], **EXTRA}
+CATALOG = json.loads((ROOT / "Docs/Workshop.json").read_text(encoding="utf-8-sig"))
+WORKSHOP = CATALOG["workshop"]
+JOBS = {**SPEC["jobs"], **EXTRA, **WORKSHOP}
+if (len(JOBS) != len(SPEC["jobs"]) + len(EXTRA) + len(WORKSHOP) or
+        CATALOG["round"] != SPEC["round"] or
+        any(len({v[key].casefold() for v in JOBS.values()}) != len(JOBS) for key in ("module", "test"))):
+    raise ValueError("Work list must match the round with unique codes, modules and tests.")
 ROUND = SPEC["round"]
 FILE = "Docs/Assignments.json"
 REF = "refs/heads/team/queue"
@@ -89,10 +95,12 @@ def unpack(board):
     # Older clients know the first eight keys and preserve other top-level fields.
     core = board.get("claims")
     extra = board.pop("backlog", {})
+    workshop = board.pop("workshop", {})
     if (not isinstance(core, dict) or not isinstance(extra, dict) or
+            not isinstance(workshop, dict) or not set(workshop).issubset(WORKSHOP) or
             not set(core).issubset(SPEC["jobs"]) or not set(extra).issubset(EXTRA)):
         fail("작업 목록이 다릅니다. 최신 main의 Docs/TEAM.md를 확인하세요.")
-    board["claims"] = {**core, **extra}
+    board["claims"] = {**core, **extra, **workshop}
     return validate(board)
 
 
@@ -102,6 +110,9 @@ def pack(board):
     extra = {k: v for k, v in board["claims"].items() if k in EXTRA}
     if extra:
         data["backlog"] = extra
+    workshop = {k: v for k, v in board["claims"].items() if k in WORKSHOP}
+    if workshop:
+        data["workshop"] = workshop
     return data
 
 
@@ -153,6 +164,9 @@ def describe(seat, value):
         print("제출 완료", value.get("revision", ""))
         print("이 브랜치를 보존하고 연속 작업이면 지금 python Scripts/Claim.py next 를 실행하세요.")
         return
+    if seat in WORKSHOP:
+        print("공통 제작 방식", CATALOG["goal"])
+        print("공통 검사", CATALOG["accept"])
     print("구현 목표", job["goal"])
     print("통과 기준", job["accept"])
     print("담당 파일", *job_paths(seat), sep="\n  ")
@@ -251,7 +265,8 @@ def reserve(jobs, supplied):
         fail("All jobs already assigned. 빈 작업이 없습니다. 기존 브랜치를 보존했습니다.")
     base = main_head()
     can_leave(previous, base)
-    if json.loads(git("show", base + ":Docs/Jobs.json")) != SPEC:
+    if (json.loads(git("show", base + ":Docs/Jobs.json")) != SPEC or
+            (seat in WORKSHOP and json.loads(git("show", base + ":Docs/Workshop.json")) != CATALOG)):
         fail("작업 목록이 갱신되었습니다. 최신 main의 Docs/TEAM.md에 따라 전환하세요.")
     token = target or secrets.token_hex(12)
     config("pending", token)
