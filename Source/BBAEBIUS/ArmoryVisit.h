@@ -13,7 +13,25 @@ struct Visit {
     float yaw=0,pitch=-.115f,pace=0,bob=0;
     float age=0,elapsed=0,blend=0,reach=0,push=0,lift=0,denial=0,drawBack=1;
     int held=0,display=0,wanted=0;
-    bool sold=false,seen=false;
+    bool sold=false,seen=false,catalog=false;
+    // Opt in once the HUD and scene can both present the second page.
+    void openCatalog(const Game& g){
+        if(catalog)return;
+        catalog=true;
+        if(stage==Explore&&g.purse.weapon==Armorer::Spear)display=wanted=Armorer::Spear;
+    }
+    static bool atLimit(const Armorer& p,int id){
+        return p.tier(id)>=(id==Armorer::Shield?4:Armorer::MaxTier);
+    }
+    void browse(int tap,int step){
+        const bool extra=wanted>=Armorer::Shield;
+        const int first=extra?Armorer::Shield:Armorer::Sword,count=extra?2:3;
+        if(catalog&&(tap&Aim))wanted=extra?Armorer::Sword:Armorer::Shield;
+        else if(tap&One)wanted=first;
+        else if(tap&Two)wanted=first+1;
+        else if(tap&Three){if(!extra)wanted=Armorer::Cuirass;}
+        else wanted=first+(wanted-first+(step>0?1:count-1))%count;
+    }
     unsigned bout=0;
     static float ease(float t){t=cap(t);return t*t*(3-2*t);}
     void begin(const Game& g,int keys){
@@ -85,13 +103,20 @@ struct Visit {
                 if(stage==Exchange)wanted=display;
                 drawBack=reach;
                 next(Withdraw);cue=Slide;
-            }else if(step||(tap&(One|Two|Three))){
-                wanted=tap&One?0:tap&Two?1:tap&Three?2:(wanted+(step>0?1:2))%3;
+            }else if(step||(tap&(One|Two|Three))||(catalog&&(tap&Aim))){
+                browse(tap,step);
                 if(stage==Inspect&&display!=wanted){next(Exchange);cue=Slide;}
             }else if(stage==Inspect&&use){
-                g.purse.selected=display;
-                if(g.purse.buy(bout,g.upgrades)){sold=true;cue=Coins;next(Handover);}
-                else{denial=1.65f;cue=Refuse;}
+                auto& p=g.purse;
+                p.selected=display;
+                const int tier=p.tier(display);
+                if(tier&&!(keys&Dodge)){
+                    // Owned armour is already worn. Equipping a weapon
+                    // neither spends gold nor consumes today's purchase.
+                    if(p.weapon!=display&&p.equip(display)){denial=p.denied=0;cue=Slide;}
+                }else if(!atLimit(p,display)&&p.order(bout,display,tier+1,g.upgrades)){
+                    sold=true;cue=Coins;next(Handover);
+                }else{denial=1.65f;cue=Refuse;}
             }
             if(stage==Exchange){
                 // Swap behind the wall. Queued browsing never substitutes
