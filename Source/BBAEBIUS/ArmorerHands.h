@@ -18,6 +18,7 @@ struct Glove {
     Mesh& out;
     V origin;
     float side,lift,drive,reach;
+    float retract=0;
     void add(const Vertex& a){
         out.put({origin.x+.001f*a.p.x,origin.y+.001f*side*a.p.y,1.02f+.001f*a.p.z},
                 {a.n.x,side*a.n.y,a.n.z},a.color);
@@ -198,8 +199,10 @@ struct Glove {
     // wrist remains 282 mm at both ends of the reach.
     V wrist()const{return {228,13,96+lift};}
     V forearm()const{
-        const float dy=137-83*reach+lift*2.1f;
-        const float dz=112-32*reach+lift;
+        // Opening the elbow on the empty stroke keeps the weight off the
+        // thumb. Solve X last so the forearm cannot stretch.
+        const float dy=137-83*reach+lift*2.1f+26*retract-7*drive;
+        const float dz=112-32*reach+lift+12*retract-4*drive;
         return {sqrtf(282*282-dy*dy-dz*dz),dy,dz};
     }
     V cuffPoint(float x,float u,float v,float radius)const{
@@ -263,7 +266,7 @@ struct Glove {
             const float t=f>1?f-1:f;
             const V centre=f<=1?wrist()+lower*t+(joint-lower)*(t*t*(t-1)):
                 elbow+upper*t+(joint-upper)*(t*sq(1-t));
-            const float roll=Tau*j/20+f*.54f+.042f*lift;
+            const float roll=Tau*j/20+f*.54f+.042f*lift+.21f*retract*f;
             const float ripple=(.051f*cosf(5*roll+f)+.029f*sinf(8*roll-4*f))*(f<1.1f?1.f:.52f);
             const float radius=folds[i].r*(1+ripple);
             const V p=centre+V{2.45f*sinf(roll*3+f*6),u*radius,v*radius*.90f};
@@ -286,10 +289,18 @@ inline float trayX(float show,float serve){
 inline void hands(Mesh& m,float clock,float show,float serve,float centerY,float halfWidth){
     const float x=trayX(show,serve);
     const float reach=cap((.28f-x)/.97f);
-    const float drive=sinf(Tau*.5f*cap(serve))*cap(show);
+    const float visible=cap(show),forward=cap(serve);
+    // Serve stays at one while the empty tray is brought back. Ease in
+    // and out at both stops without integrating velocity across frames.
+    const float turn=4*visible*(1-visible);
+    const float pull=forward*turn*turn;
+    const float load=4*forward*(1-forward);
     for(float side : {-1.f,1.f}){
-        const float lift=(1.24f+side*.12f)*sinf(clock*1.51f)+.45f*sinf(clock*3.02f)+.9f*drive;
-        Glovework::Glove glove{m,{x,centerY+side*halfWidth,1.02f},side,lift,drive,reach};
+        // The supporting hand takes the load just before its partner.
+        const float drive=visible*load*(1+side*.34f*(1-2*forward));
+        const float retract=pull*(1+side*.31f*(2*visible-1));
+        const float lift=(1.24f+side*.12f)*sinf(clock*1.51f)+.45f*sinf(clock*3.02f)+1.65f*drive+.95f*retract;
+        Glovework::Glove glove{m,{x,centerY+side*halfWidth,1.02f},side,lift,drive,reach,retract};
         glove.build();
     }
 }
