@@ -1,0 +1,252 @@
+{
+  "engine": "5.9",
+  "round": "arena-01",
+  "baseline": "babc04997493550ace84548a1baaa529d3e317c38b9f3c125ce25816182bee96",
+  "originalMain": "b5ba19e49ff41e5c13431b95bf004cdda89c25a3fe65c18e9921d1fd39c75139",
+  "queueSnapshot": "5ca14f4dec9e33aba5ecdbba44bc06a42c89d64d5d3b4153d84df4b01b615998",
+  "sources": {
+    "중간저장본": "babc04997493550ace84548a1baaa529d3e317c38b9f3c125ce25816182bee96",
+    "codex/player-camera": "6783e182e01da0c593bcc11ca076bbb4be1d1b89985d7dbd769cb7cc390464d4",
+    "codex/gladiator-entry": "ef9f34d8d6c323b0536e30ea49abb7e36b6c3eb6409ab29b88cd3d02a375c402",
+    "codex/gladiator-foley": "b24f2930687fd73b0bdc484faaba89aa77628b5ab5e5aefa22a35673385fdee4",
+    "feature/bbaebius-prologue": "1dc07dbd9dedaeab0f3c144dc59cf5f6598c3ece0a5989faf402a397209a11b6",
+    "codex/footing-shoulder-c923": "e193815676e1a78713ad4ff00d9162bfca3642c81403fb26c704ef048ee2864d",
+    "codex/neon-production": "25d29633a5fe8ec3c0c215eee28d204a03a533c369a39ad0197e52aac0220829",
+    "handoff/arena-01-controls": "3dbeb7fb600b7babf27a8ccb0acd71771fb0df58c0804c8bcb0b0d3322e9219c",
+    "handoff/arena-01-d2": "862cbb50089b95d834ef56071338f4813e73979d4d789639d04d3e0dd05fec82",
+    "handoff/arena-01-field": "65c4e8b4ac6c76cf0ea1f886ad6a3a051e591d3b9251dacd62f2e5cc3f0c797d",
+    "handoff/arena-01-ui": "b05cec1c2abeee78eee18ec55e6d5847a98e6c904c6386121731e21e00bbca9a"
+  },
+  "modules": {
+    "A1": {
+      "module": "ArenaCaptions",
+      "test": "arena_captions",
+      "sha": "00dc9c82d4a1ef66e14ddaff8554ccdc6e9deb96bfbbcef8365eaf4b0062df68"
+    },
+    "A2": {
+      "module": "FrameHistory",
+      "test": "frame_history",
+      "sha": "dd837089a1688ff095d6046a20ab0b9fa86074e19a2f55b345ee151c955f0bb2"
+    },
+    "B1": {
+      "module": "ReadOpponent",
+      "test": "read_opponent",
+      "sha": "cc6606dfa7597b569669a8bee0cc522bbf84cfd3d64d2f7fea0f69725526436c"
+    },
+    "B2": {
+      "module": "RecoverySupport",
+      "test": "recovery_support",
+      "sha": "7e4ca8c4675156dc1d51c9d2df19b6e886c373954afa27024a099b64c737814e"
+    },
+    "C1": {
+      "module": "FacePerformance",
+      "test": "face_performance",
+      "sha": "cf50198203a730abc7f1db51181dd5c9bbaba35b7ea00483e428f8e3190cb82b"
+    },
+    "C2": {
+      "module": "RiderBalance",
+      "test": "rider_balance",
+      "sha": "188321306527a231ab0f70dc5dd1e0690b379937c9455dbb22de412dd6f79db6"
+    },
+    "D1": {
+      "module": "ArenaSurface",
+      "test": "arena_surface",
+      "sha": "85de067e88b5ede6b9327796ddd9efeebb2459499110913cbb0ce8fe45ffb6aa"
+    },
+    "D2": {
+      "module": "CrowdWave",
+      "test": "crowd_wave",
+      "sha": "132d52c8e9dadc3b382cbb75ea002fe34d50dc0fac291f6faf4e1bc3d5ad6e05"
+    },
+    "E1": {
+      "module": "SpectatorFocus",
+      "test": "spectator_focus",
+      "sha": "0cbf2ee3a5d34f28b95b2c7984a0f22d648dc5ae9ee1ecf6e4aabd3338ae1d72"
+    },
+    "E2": {
+      "module": "ManeRain",
+      "test": "mane_rain",
+      "sha": "d09d17275cf1c51f152fed16fd24e93b29c9e78a7cc83a0796a6644eb042f10f"
+    },
+    "F1": {
+      "module": "FlowerFlight",
+      "test": "flower_flight",
+      "sha": "907c519cfe3a396571a9518099154eb8275cf4d4091938a786f3c53f97213a76"
+    },
+    "F2": {
+      "module": "FallMomentum",
+      "test": "fall_momentum",
+      "sha": "4a753f0ac24d5986b361aca3a8374654267cd032379cc6da54a6607f7e985d7e"
+    },
+    "G1": {
+      "module": "MountStride",
+      "test": "mount_stride",
+      "sha": "8f968d133cca0acaaa5204ae152115fb774ab9e79634c4086bb8bb3a0feb9446"
+    },
+    "G2": {
+      "module": "CrowdAcoustics",
+      "test": "crowd_acoustics",
+      "sha": "cbe42d10bb765981a4123617f2c54e38fb4be4dfe75a1f38562e33fa2a4da2bf"
+    },
+    "H1": {
+      "module": "SteelContact",
+      "test": "steel_contact",
+      "sha": "381432a6c5352b67496be90d16dd65e84579dd475851e6e64196a19e222c51f7"
+    },
+    "H2": {
+      "module": "StormPath",
+      "test": "storm_path",
+      "sha": "0f44175100648d689fea501dc9baef525d2846787dc2deb8f933431385d65f94"
+    },
+    "I1": {
+      "module": "WeaponGrip",
+      "test": "weapon_grip",
+      "sha": "af9082bfc72ff5b1fc026ead88686054a7680a6f3098def0d51d7d2da309a469"
+    },
+    "I2": {
+      "module": "AudienceWardrobe",
+      "test": "audience_wardrobe",
+      "sha": "aad1c6410d32ac1768fcab9f3588f3e07214a36fad4bb2d50324188b4279fd72"
+    },
+    "J1": {
+      "module": "SandWake",
+      "test": "sand_wake",
+      "sha": "a72cd5da1f830b2698cbac07688ef6d91e83c53f78f9f2a581d022c046116646"
+    },
+    "J2": {
+      "module": "ShieldSight",
+      "test": "shield_sight",
+      "sha": "377f431ee25d3586d4a28de500a5d3668911b9146e5589e7c109633159fe6640"
+    },
+    "K1": {
+      "module": "ThunderCue",
+      "test": "thunder_cue",
+      "sha": "d225c0006a3f5becceb6eaa0c2ced24cb6606ccb9c0f48a5f97f158518f785e4"
+    },
+    "K2": {
+      "module": "ArenaOcclusion",
+      "test": "arena_occlusion",
+      "sha": "234316124c332ccaca9276965978901feb85207a0ce1453839c429473a2d7d9c"
+    },
+    "L1": {
+      "module": "CombatBreath",
+      "test": "combat_breath",
+      "sha": "06f6d1df4b6c453ce87f9b5836daacfc57ffcabaf8ea7db0c9aa925b56a9d717"
+    },
+    "L2": {
+      "module": "GateEntrance",
+      "test": "gate_entrance",
+      "sha": "b3093ae515c8f442b38538f1ba59a39aaeb43211c4f0c259c603d63a95039aca"
+    },
+    "M1": {
+      "module": "ReinTension",
+      "test": "rein_tension",
+      "sha": "8efcb99961ab18a5057a5f349fa2cc82fd7fd6f8ab2fe47dcb219ea4424bcca5"
+    },
+    "M2": {
+      "module": "CapeShelter",
+      "test": "cape_shelter",
+      "sha": "286b118ed423d6cc8db0c1cf118138e83aac20a146892f696440cbafb4311576"
+    },
+    "N1": {
+      "module": "VeteranCrawl",
+      "test": "veteran_crawl",
+      "sha": "a2a31a7753690bc83b1b0d1f114b02023a3c6d91ea0a03355cb1d129521ecfc2"
+    },
+    "N2": {
+      "module": "DuelPacing",
+      "test": "duel_pacing",
+      "sha": "8d2d00a07bf6de9fd0b863b4a510d8c0c22a585235ed30b0a6bef8b77b7bbf9a"
+    },
+    "O1": {
+      "module": "CrowdHands",
+      "test": "crowd_hands",
+      "sha": "a15dfbb03ae0ee960cb32f738d07fcd68a64746de1c1923b0e502f626017815b"
+    },
+    "O2": {
+      "module": "MountClearance",
+      "test": "mount_clearance",
+      "sha": "a94a74009015f9128283a9d95f747421c0c5c38afaed755d78aa24172ea39397"
+    },
+    "P1": {
+      "module": "MotionComfort",
+      "test": "motion_comfort",
+      "sha": "572abf4c478fced29695b210017bd36d1e52a82f97fd34fc196c68aaf3a16e48"
+    },
+    "P2": {
+      "module": "MatchTimeline",
+      "test": "match_timeline",
+      "sha": "6aa35fa4798893aea48fae5cdaff85acc549647cfb990805eb07b8e707f4ec57"
+    },
+    "Q1": {
+      "module": "ShinGuard",
+      "test": "shin_guard",
+      "sha": "f63c7b27144eeb134180c7e7cbb427ab74b19875f9a7a99eed912af0c743f810"
+    },
+    "Q2": {
+      "module": "SwordSleeve",
+      "test": "sword_sleeve",
+      "sha": "5781554920320c24375988a0fd61e464dcbff24a92e34a1fe4111a9af8f359d5"
+    },
+    "R1": {
+      "module": "Scutum",
+      "test": "scutum",
+      "sha": "1dfce2074361be7be99ed81dedd1b514e746d38f492db06f5edfc399fb3558a9"
+    },
+    "R2": {
+      "module": "CampaignBelt",
+      "test": "campaign_belt",
+      "sha": "716d92540a90acfd09bae237e5c6b9e7cb496e5ca5c584866ff863599db6733c"
+    },
+    "S1": {
+      "module": "ShellCorslet",
+      "test": "shell_corslet",
+      "sha": "484c5cf3cc9d9546411721befcfeef5b0e390fa97ca5b4f3bdc9542309e55003"
+    },
+    "S2": {
+      "module": "Caliga",
+      "test": "caliga",
+      "sha": "d6fde6d237e29cb4b9669702a2baf67563a885932cf4a50e3fcb87af15ba834d"
+    },
+    "T1": {
+      "module": "Signifer",
+      "test": "signifer",
+      "sha": "e197a1b8b67ba0b2ca02b377e69e6cf82e64b6bd72328724ecadbd5860022df2"
+    },
+    "T2": {
+      "module": "HonorBox",
+      "test": "honor_box",
+      "sha": "de6face9ffe38024fa1f87a20d89c20c25dadfce643f599e10aaf46d910c6808"
+    },
+    "U1": {
+      "module": "ArenaBrazier",
+      "test": "arena_brazier",
+      "sha": "4e30c5ebc0e434aeed642c3b3d302e294ca3857827e24634a899bd8b6483ba9b"
+    },
+    "V1": {
+      "module": "Velarium",
+      "test": "velarium",
+      "sha": "b8e5cc1f470b25210889a196a5f9633ef4f69566b7ffc469ac2c4a64082cea12"
+    },
+    "V2": {
+      "module": "ParadeDoor",
+      "test": "parade_door",
+      "sha": "474c9bd467caf77c22b3e14396671363171469765e8b4a30a40bf3923553f387"
+    },
+    "W1": {
+      "module": "RoseGarland",
+      "test": "rose_garland",
+      "sha": "10b90739197fdd22613debc83dca2c8bd10d2a1fee508d6e85d49a4f05057567"
+    }
+  },
+  "studio": {
+    "fbx": "2da8fe3eaa859615fa690f81e7608de87ea4ffc1af20fa87a9dcb68b57aeb998",
+    "ue59": "73922d53b5d93bae9894d4c9a4a082bea71ae903c3fd02858987f817bdfc2cd8"
+  },
+  "media": {
+    "Content/Movies/BbaebiusPrologue.mp4": "128203c38c5cdb7bbf57eabe1e24ec355d9709e201dba2b220d12dfb7210b1a7",
+    "Source/Studio/Foley/Close.fol": "b3903b005cc874691c19b1b864072289dc7bf777d529df49ae079b4596f77dbd",
+    "Content/Manuscript/Chronicle.ttf": "caaa1738efd0acb6f3dd933288bd519f3683339948991f36ef2b5a96802c901e",
+    "Content/Manuscript/Pigments.png": "25b978a5b2bb14fdd9eff9f467f86cac80358d05f2eb9fc10ea505260316b77a"
+  }
+}
