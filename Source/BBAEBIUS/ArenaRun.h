@@ -30,6 +30,39 @@ constexpr Encounter StoryCard[]={
     {5,1,5,School::Hoplomachus}, {5,2,5,School::Secutor}
 };
 constexpr int StoryLength=int(sizeof(StoryCard)/sizeof(StoryCard[0]));
+// Opt-in schedule. CP01's fixture, length and five-entry style arrays must
+// move together in the common client; never use the new stage as an index.
+struct StoryRound {
+    Encounter card;
+    int style;
+    bool boss;
+};
+inline constexpr StoryRound NoonStory[]={
+    {{ 1,1,1,School::Secutor},   0,false}, {{ 1,2,2,School::Murmillo},   0,true},
+    {{ 2,1,1,School::Thraex},    1,false}, {{ 2,2,2,School::Thraex},     1,true},
+    {{ 3,1,1,School::Murmillo},  0,false}, {{ 3,2,3,School::Hoplomachus},2,true},
+    {{ 4,1,2,School::Retiarius,Venue::Teams},  3,false},
+    {{ 4,2,4,School::Retiarius,Venue::Bridge}, 3,true},
+    {{ 5,1,3,School::Thraex},    1,false},
+    {{ 6,1,3,School::Murmillo},  0,false}, {{ 6,2,4,School::Secutor},    4,true},
+    {{ 7,1,3,School::Hoplomachus},2,false},{{ 7,2,4,School::Retiarius},  3,true},
+    {{ 8,1,3,School::Secutor},   0,false},
+    {{ 9,1,4,School::Thraex},    1,false}, {{ 9,2,5,School::Thraex},     2,true},
+    {{10,1,4,School::Murmillo},  3,false}, {{10,2,5,School::Secutor},    4,true}
+};
+inline constexpr int NoonLength=int(sizeof(NoonStory)/sizeof(NoonStory[0]));
+inline constexpr const StoryRound& storyRound(int level){
+    return NoonStory[level<1?0:level>NoonLength?NoonLength-1:level-1];
+}
+inline constexpr Encounter storyFixture(int level){return storyRound(level).card;}
+inline constexpr int storyStyle(int level){return storyRound(level).style;}
+inline constexpr bool storyBoss(int level){
+    return level>0&&level<=NoonLength&&storyRound(level).boss;
+}
+inline constexpr bool storyFinale(int level){return level==NoonLength;}
+static_assert(NoonLength==18&&storyFixture(7).venue==Venue::Teams&&
+              storyFixture(8).venue==Venue::Bridge&&storyBoss(NoonLength));
+
 constexpr School TeamAllies[4]={School::Murmillo,School::Thraex,School::Hoplomachus,School::Secutor};
 constexpr School TeamRivals[4]={School::Secutor,School::Secutor,School::Murmillo,School::Murmillo};
 constexpr float DeckZ=3.6f, DeckX=12.f, DeckY=2.35f;
